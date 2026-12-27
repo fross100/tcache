@@ -126,15 +126,18 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
 - **Disk health got worse alert**: every background `disks` refresh compares the raw
   SMART trouble counters (reallocated, pending, uncorrectable sectors, NVMe media
   errors) with the previous sample; if any grows, an error toast names the drive and
-  the change (e.g. "ST2000DM006-2DM164: pending 8 → 10") and the same line is logged
-  on the Activity page.
+  the change (e.g. "ST2000DM006-2DM164: pending 8 → 10"), the same line is logged on
+  the Activity page, and a desktop notification is sent with `notify-send`
+  (`-a TierCache -u critical`).
 - **Stop containers & activate**: when Activate fails because Docker containers hold
   the mount, the card shows *"Docker containers are holding this folder."* with a
   **Stop containers & activate…** link → confirmation dialog explaining what is
   stopped (containers are not restarted automatically) → helper
-  `stop-blockers-activate <vol>` stops exactly those containers with `docker stop`,
-  refuses (naming them) if host processes still hold files in the folder, then runs
-  the normal activate. See `screenshots/activate_blocked.png`, `stop_confirm.png`.
+  `stop-blockers-activate <vol>` stops exactly those containers (`docker stop` /
+  `podman stop`), refuses (naming them) if host processes still hold files in the
+  folder, then runs the normal activate. The same works for **Deactivate**
+  (`stop-blockers-deactivate`, link appears on the active card when deactivation is
+  blocked by containers). See `screenshots/activate_blocked.png`, `stop_confirm.png`.
 - **Remove a disk from the cache** (inactive/deactivated volume card → *Remove from
   cache…*): confirmation dialog explains what is deleted (Optane metadata + cache
   data partitions, boot unit, registry entry) and what stays (the filesystem and all
@@ -411,11 +414,20 @@ on this box.
   (`~/.local/share/icons/hicolor/scalable/apps/optane-cache.svg`); overridable dirs
   and `SKIP_HELPER=1` for packaging/tests. Version 0.2.0, shown in Settings →
   Stored settings; `optane-cache-gui --version` prints it.
+- **VM end-to-end test** (`vm-test.sh`): boots a throwaway Debian 13 cloud VM under
+  QEMU/KVM (image cached in `/tmp/tiercache-vm`) with a spare 4 GiB NVMe "SSD" and a
+  1 GiB HDD, then runs the real helper inside it: first setup (partition, units,
+  fstab, registry, mount through dm-cache), write/read a file, deactivate, activate,
+  reboot, verify the cache came back automatically with the file readable, then
+  remove-disk and verify the slices are gone and files still readable. 10/10 checks
+  pass. Needs `qemu-base`, `mtools`, `dosfstools`, `/dev/kvm`; the helper's hardcoded
+  `/usr/bin` tool paths are symlinked to `/usr/sbin` inside the VM. `remove-disk` no
+  longer depends on the Optane model string, so it works with any cache SSD.
 - Tests: `cargo test --bin optane-cache-helper` (10 tests: size allocation/parsing,
   dm status parsing, mount blocker text, unit dependency parsing incl. the malformed
   missing-hyphen form, ExecStart partuuids) and `cargo test --bin optane-cache-gui`
-  (6 tests: page keys, desktop preference parsers, palettes, old settings defaults,
-  bench numbers/records, SMART trend diffs).
+  (7 tests: page keys, desktop preference parsers, palettes, old settings defaults,
+  bench numbers/records, SMART trend diffs, container hint detection).
 - First-setup wizard: `setup-candidates` live returns `nvme1n1` as *in use* (podaci,
   frossbit) and `nvme0n1` as *system disk*, with no targets; `setup` error paths
   verified: in-use cache disk, system disk, non-SSD (`sda`), empty target list. The

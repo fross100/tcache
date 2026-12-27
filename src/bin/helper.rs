@@ -11,6 +11,7 @@
 //!   optane-cache-helper deactivate <volume>
 //!   optane-cache-helper activate <volume>
 //!   optane-cache-helper stop-blockers-activate <volume>
+//!   optane-cache-helper stop-blockers-deactivate <volume>
 //!   optane-cache-helper candidates
 //!   optane-cache-helper disks
 //!   optane-cache-helper add-disk <block-device>
@@ -141,6 +142,7 @@ fn main() {
         Some("deactivate") => serde_json::to_string(&deactivate(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("activate") => serde_json::to_string(&activate(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("stop-blockers-activate") => serde_json::to_string(&stop_blockers_activate(arg(1).unwrap_or(""))).unwrap_or_default(),
+        Some("stop-blockers-deactivate") => serde_json::to_string(&stop_blockers_deactivate(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("candidates") => serde_json::to_string(&collect_choices()).unwrap_or_default(),
         Some("disks") => serde_json::to_string(&collect_disks()).unwrap_or_default(),
         Some("add-disk") => serde_json::to_string(&add_disk(arg(1).unwrap_or(""))).unwrap_or_default(),
@@ -150,7 +152,7 @@ fn main() {
         Some("check") => serde_json::to_string(&collect_check()).unwrap_or_default(),
         Some("smart-test") => serde_json::to_string(&smart_test(arg(1).unwrap_or(""))).unwrap_or_default(),
         _ => {
-            eprintln!("usage: optane-cache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk> | stop-blockers-activate <volume>");
+            eprintln!("usage: optane-cache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk> | stop-blockers-activate <volume> | stop-blockers-deactivate <volume>");
             std::process::exit(2);
         }
     };
@@ -1958,16 +1960,17 @@ fn collect_disks() -> DiskReport {
 
 // ---------------------------------------------------------------- mount blockers
 
-/// Names of Docker containers that bind-mount anything from inside `mount`.
-fn docker_blockers(mount: &str) -> Vec<String> {
-    let Ok(out) = run("/usr/bin/docker", &["ps", "-q"]) else { return Vec::new() };
+/// Names of containers of one runtime (docker or podman) that bind-mount anything
+/// from inside `mount`.
+fn container_blockers_using(exe: &str, mount: &str) -> Vec<String> {
+    let Ok(out) = run(exe, &["ps", "-q"]) else { return Vec::new() };
     let ids: Vec<&str> = out.split_whitespace().collect();
     if ids.is_empty() {
         return Vec::new();
     }
     let mut args: Vec<&str> = vec!["inspect", "--format", "{{.Name}}|{{range .Mounts}}{{.Source}} {{end}}"];
     args.extend(ids.iter());
-    let Ok(info) = run("/usr/bin/docker", &args) else { return Vec::new() };
+    let Ok(info) = run(exe, &args) else { return Vec::new() };
     let prefix = format!("{mount}/");
     let mut names: Vec<String> = Vec::new();
     for line in info.lines() {
@@ -1980,6 +1983,48 @@ fn docker_blockers(mount: &str) -> Vec<String> {
         }
     }
     names
+}
+
+fn docker_blockers(mount: &str) -> Vec<String> {
+    container_blockers_using("/usr/bin/docker", mount)
+}
+
+fn podman_blockers(mount: &str) -> Vec<String> {
+    container_blockers_using("/usr/bin/podman", mount)
+}
+
+/// `runtime stop -t 10 <names>`; Ok when there was nothing to stop.
+fn stop_containers_using(exe: &str, runtime: &str, names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<&str> = vec!["stop", "-t", "10"];
+    args.extend(names.iter().map(|s| s.as_str()));
+    run(exe, &args).map(|_| ()).map_err(|e| format!("could not stop the {} containers: {}", runtime, first_line(&e)))
+}
+
+/// Stop Docker and Podman containers holding `mount`.
+fn stop_container_blockers(mount: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let dockers = docker_blockers(mount);
+    stop_containers_using("/usr/bin/docker", "Docker", &dockers)?;
+    let podmen = podman_blockers(mount);
+    stop_containers_using("/usr/bin/podman", "Podman", &podmen)?;
+    Ok((dockers, podmen))
+}
+
+fn stopped_note(dockers: &[String], podmen: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !dockers.is_empty() {
+        parts.push(format!("Docker containers: {}", dockers.join(", ")));
+    }
+    if !podmen.is_empty() {
+        parts.push(format!("Podman containers: {}", podmen.join(", ")));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" Stopped {}.", parts.join("; "))
+    }
 }
 
 /// Processes with their working directory or an open file under `mount`:
@@ -2026,6 +2071,14 @@ fn mount_busy_detail(mount: &str) -> String {
             shown.push_str(&format!(" +{} more", dockers.len() - 4));
         }
         parts.push(format!("Docker container{}: {}", if dockers.len() == 1 { "" } else { "s" }, shown));
+    }
+    let podmen = podman_blockers(mount);
+    if !podmen.is_empty() {
+        let mut shown = podmen.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+        if podmen.len() > 4 {
+            shown.push_str(&format!(" +{} more", podmen.len() - 4));
+        }
+        parts.push(format!("Podman container{}: {}", if podmen.len() == 1 { "" } else { "s" }, shown));
     }
     let (total, labels) = process_blockers(mount);
     if total > 0 {
@@ -2153,12 +2206,12 @@ fn remove_disk(id: &str) -> ActionResult {
             spec.id, spec.service
         ));
     };
-    let Some(optane_disk) = find_optane().map(|(_, d, _)| d) else {
-        return fail("no Optane cache drive found. Nothing was changed.".to_string());
-    };
     let disk = parent_disk(&data_part);
-    if disk != optane_disk || parent_disk(&meta_part) != optane_disk {
-        return fail("the cache partitions are not on the Optane drive. Nothing was changed.".to_string());
+    if disk == parent_disk(&origin) {
+        return fail("the cache partitions and the hard disk are on the same drive. Nothing was changed.".to_string());
+    }
+    if parent_disk(&meta_part) != disk {
+        return fail("the metadata and cache partitions are not on the same cache drive. Nothing was changed.".to_string());
     }
     let (Some(meta_pno), Some(data_pno)) = (part_number(&meta_part), part_number(&data_part)) else {
         return fail(format!("cannot read the partition numbers of {meta_part} / {data_part}. Nothing was changed."));
@@ -2350,8 +2403,8 @@ fn unit_exec_partuuids(unit: &str) -> Vec<String> {
     out
 }
 
-/// Stop Docker containers holding the volume's mount, then run `activate`. Refuses
-/// (without unmounting) if non-Docker processes still hold files under the mount.
+/// Stop Docker/Podman containers holding the volume's mount, then run `activate`.
+/// Refuses (without unmounting) if other processes still hold files under the mount.
 fn stop_blockers_activate(id: &str) -> ActionResult {
     let fail = |m: String| ActionResult { ok: false, message: m };
     let all = load_volumes();
@@ -2363,31 +2416,19 @@ fn stop_blockers_activate(id: &str) -> ActionResult {
     if dm_live && through_cache {
         return ActionResult { ok: true, message: format!("{} is already cached and active.", spec.id) };
     }
-    let containers = docker_blockers(spec.mount);
-    let mut stopped: Vec<String> = Vec::new();
-    if !containers.is_empty() {
-        let mut args: Vec<&str> = vec!["stop", "-t", "10"];
-        args.extend(containers.iter().map(|s| s.as_str()));
-        match run("/usr/bin/docker", &args) {
-            Ok(_) => stopped = containers.clone(),
-            Err(e) => {
-                return fail(format!(
-                    "could not stop the Docker containers holding {}: {}. Nothing was changed.",
-                    spec.mount,
-                    first_line(&e)
-                ))
-            }
-        }
-    }
+    let (dockers, podmen) = match stop_container_blockers(spec.mount) {
+        Ok(v) => v,
+        Err(e) => return fail(format!("{} holding {}. Nothing was changed.", e, spec.mount)),
+    };
+    let note = stopped_note(&dockers, &podmen);
     let (procs, labels) = process_blockers(spec.mount);
     if procs > 0 {
         let mut shown = labels.join(", ");
         if procs > labels.len() {
             shown.push_str(&format!(" +{} more", procs - labels.len()));
         }
-        let note = if stopped.is_empty() { String::new() } else { format!(" Stopped Docker containers: {}.", stopped.join(", ")) };
         return fail(format!(
-            "{} is still in use by {} process{} after stopping Docker containers: {}. Close them and try again.{}",
+            "{} is still in use by {} process{} after stopping containers: {}. Close them and try again.{}",
             spec.mount,
             procs,
             if procs == 1 { "" } else { "es" },
@@ -2396,8 +2437,45 @@ fn stop_blockers_activate(id: &str) -> ActionResult {
         ));
     }
     let mut res = activate(id);
-    if res.ok && !stopped.is_empty() {
-        res.message = format!("Stopped Docker containers: {}. {}", stopped.join(", "), res.message);
+    if res.ok && !note.is_empty() {
+        res.message = format!("{}{}", note.trim(), format!(" {}", res.message));
+    }
+    res
+}
+
+/// Stop Docker/Podman containers holding the volume's mount, then run `deactivate`.
+fn stop_blockers_deactivate(id: &str) -> ActionResult {
+    let fail = |m: String| ActionResult { ok: false, message: m };
+    let all = load_volumes();
+    let Some(spec) = all.iter().find(|v| v.id == id) else {
+        return fail(format!("unknown volume '{id}'"));
+    };
+    if run(DMSETUP, &["info", spec.dm_name]).is_err() {
+        return fail(format!("{} has no active cache right now, so there is nothing to deactivate.", spec.id));
+    }
+    let (dockers, podmen) = match stop_container_blockers(spec.mount) {
+        Ok(v) => v,
+        Err(e) => return fail(format!("{} holding {}. Nothing was changed.", e, spec.mount)),
+    };
+    let note = stopped_note(&dockers, &podmen);
+    let (procs, labels) = process_blockers(spec.mount);
+    if procs > 0 {
+        let mut shown = labels.join(", ");
+        if procs > labels.len() {
+            shown.push_str(&format!(" +{} more", procs - labels.len()));
+        }
+        return fail(format!(
+            "{} is still in use by {} process{} after stopping containers: {}. Close them and try again; the cache is still active.{}",
+            spec.mount,
+            procs,
+            if procs == 1 { "" } else { "es" },
+            shown,
+            note
+        ));
+    }
+    let mut res = deactivate(id);
+    if res.ok && !note.is_empty() {
+        res.message = format!("{}{}", note.trim(), format!(" {}", res.message));
     }
     res
 }

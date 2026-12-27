@@ -633,6 +633,14 @@ fn parse_leading_num(s: &str) -> f64 {
     cleaned.parse().unwrap_or(0.0)
 }
 
+fn container_hint(message: &str) -> Option<String> {
+    if message.contains("Docker container") || message.contains("Podman container") {
+        Some(message.to_string())
+    } else {
+        None
+    }
+}
+
 fn smart_diffs(prev: [u64; 4], cur: [u64; 4]) -> Vec<String> {
     const NAMES: [&str; 4] = ["reallocated", "pending", "uncorrectable", "media errors"];
     (0..4)
@@ -836,8 +844,9 @@ struct CacheApp {
     bench_history: Vec<Vec<BenchHistoryEntry>>,
     deactivate_confirm: Option<usize>,
     remove_confirm: Option<usize>,
-    stop_confirm: Option<usize>,
+    stop_confirm: Option<(usize, bool)>,
     activate_hint: Vec<Option<String>>,
+    deactivate_hint: Vec<Option<String>>,
     smart_seen: std::collections::HashMap<String, [u64; 4]>,
     page: Page,
     sidebar_collapsed: bool,
@@ -911,6 +920,7 @@ impl CacheApp {
             remove_confirm: None,
             stop_confirm: None,
             activate_hint: (0..volume_count).map(|_| None).collect(),
+            deactivate_hint: (0..volume_count).map(|_| None).collect(),
             smart_seen: std::collections::HashMap::new(),
             page: start_page,
             sidebar_collapsed: start_compact,
@@ -947,6 +957,7 @@ impl CacheApp {
                     self.busy.push(None);
                     self.busy_dirty_start.push(None);
                     self.activate_hint.push(None);
+                    self.deactivate_hint.push(None);
                     self.bench_history.push(Vec::new());
                 }
                 for (i, vol) in status.volumes.iter().enumerate().take(self.history.len()) {
@@ -1723,11 +1734,11 @@ impl CacheApp {
             self.smart_seen.insert(d.dev.clone(), cur);
         }
         if !alerts.is_empty() {
-            self.show_toast(
-                format!("Disk health got worse \u{2014} {}. Back up important files and open Health.", alerts.join("; ")),
-                ToastKind::Err,
-                cx,
-            );
+            let body = format!("{}. Back up important files and open Health.", alerts.join("; "));
+            let _ = Command::new("/usr/bin/notify-send")
+                .args(["-a", "TierCache", "-u", "critical", "Disk health got worse", &body])
+                .spawn();
+            self.show_toast(format!("Disk health got worse \u{2014} {}", body), ToastKind::Err, cx);
         }
     }
 
@@ -1747,19 +1758,32 @@ impl CacheApp {
         (text, len)
     }
 
-    fn confirm_stop_activate(&mut self, idx: usize, cx: &mut Context<Self>) {
+    fn confirm_stop(&mut self, idx: usize, deactivate: bool, cx: &mut Context<Self>) {
         self.stop_confirm = None;
         let Some(vol) = self.status.as_ref().and_then(|s| s.volumes.get(idx)) else { return };
         let vol_id = vol.id.clone();
-        self.busy[idx] = Some(SharedString::from("Stopping containers & activating the cache\u{2026}"));
-        self.activate_hint[idx] = None;
+        self.busy[idx] = Some(SharedString::from(if deactivate {
+            "Stopping containers & deactivating the cache\u{2026}"
+        } else {
+            "Stopping containers & activating the cache\u{2026}"
+        }));
+        if deactivate {
+            self.deactivate_hint[idx] = None;
+        } else {
+            self.activate_hint[idx] = None;
+        }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { run_action(&["stop-blockers-activate", &vol_id]) }).await;
+            let action = if deactivate { "stop-blockers-deactivate" } else { "stop-blockers-activate" };
+            let res = cx.background_executor().spawn(async move { run_action(&[action, &vol_id]) }).await;
             let _ = this.update(cx, |app, cx| {
                 app.busy[idx] = None;
-                let hint = if !res.ok && res.message.contains("Docker container") { Some(res.message.clone()) } else { None };
-                app.activate_hint[idx] = hint;
+                let hint = if res.ok { None } else { container_hint(&res.message) };
+                if deactivate {
+                    app.deactivate_hint[idx] = hint;
+                } else {
+                    app.activate_hint[idx] = hint;
+                }
                 let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
                 app.show_toast(res.message, kind, cx);
                 app.refresh(cx);
@@ -1852,6 +1876,8 @@ impl CacheApp {
                 app.busy[idx] = None;
                 app.busy_dirty_start[idx] = None;
                 app.deactivate_confirm = None;
+                let hint = if res.ok { None } else { container_hint(&res.message) };
+                app.deactivate_hint[idx] = hint;
                 let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
                 app.show_toast(res.message, kind, cx);
                 app.refresh(cx);
@@ -1879,7 +1905,7 @@ impl CacheApp {
             let res = cx.background_executor().spawn(async move { run_action(&["activate", &vol_id]) }).await;
             let _ = this.update(cx, |app, cx| {
                 app.busy[idx] = None;
-                let hint = if !res.ok && res.message.contains("Docker container") { Some(res.message.clone()) } else { None };
+                let hint = if res.ok { None } else { container_hint(&res.message) };
                 app.activate_hint[idx] = hint;
                 let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
                 app.show_toast(res.message, kind, cx);
@@ -2797,7 +2823,7 @@ impl CacheApp {
                                 .min_w(px(0.))
                                 .text_size(px(12.))
                                 .text_color(rgb(pal().text_2))
-                                .child("Docker containers are holding this folder."),
+                                .child("Containers are holding this folder."),
                         )
                         .child(
                             div()
@@ -2809,7 +2835,7 @@ impl CacheApp {
                                 .text_color(rgb(pal().accent))
                                 .hover(|st| st.text_color(rgb(pal().accent_soft)))
                                 .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
-                                    this.stop_confirm = Some(idx);
+                                    this.stop_confirm = Some((idx, false));
                                     cx.notify();
                                 }))
                                 .child("Stop containers & activate\u{2026}"),
@@ -3138,6 +3164,7 @@ impl CacheApp {
             )))
             .child(deactivate_button);
 
+        let deact_hint = self.deactivate_hint.get(idx).and_then(|h| h.as_ref()).is_some();
         div()
             .flex()
             .flex_col()
@@ -3149,6 +3176,38 @@ impl CacheApp {
             .child(mode_block)
             .child(flush_row)
             .child(facts)
+            .when(!is_busy && deact_hint, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .text_color(rgb(pal().text_2))
+                                .child("Containers are holding this folder."),
+                        )
+                        .child(
+                            div()
+                                .id(("stop-deact-button", idx))
+                                .flex_none()
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(pal().accent))
+                                .hover(|st| st.text_color(rgb(pal().accent_soft)))
+                                .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                                    this.stop_confirm = Some((idx, true));
+                                    cx.notify();
+                                }))
+                                .child("Stop containers & deactivate\u{2026}"),
+                        ),
+                )
+            })
     }
 
     fn render_benchmark_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -3853,13 +3912,18 @@ impl CacheApp {
     }
 
     fn render_stop_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(idx) = self.stop_confirm else {
+        let Some((idx, deact)) = self.stop_confirm else {
             return div().into_any_element();
         };
         let Some(vol) = self.status.as_ref().and_then(|s| s.volumes.get(idx)) else {
             return div().into_any_element();
         };
         let busy = self.busy.get(idx).and_then(|b| b.as_ref()).is_some();
+        let (verb, doing) = if deact {
+            ("deactivate", "The cache is then deactivated: pending writes are flushed to the hard disk and the folder is mounted directly again.")
+        } else {
+            ("activate", "The cache is then switched back on and the folder is mounted through it again.")
+        };
         let bullet = |t: String| {
             div()
                 .flex()
@@ -3914,7 +3978,7 @@ impl CacheApp {
                                             .text_size(px(18.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(pal().text))
-                                            .child(format!("Stop containers and activate {}?", vol.id)),
+                                            .child(format!("Stop containers and {} {}?", verb, vol.id)),
                                     )
                                     .child(div().font_family(MONO).text_size(px(13.)).text_color(rgb(pal().text_3)).child(vol.mount.clone())),
                             ),
@@ -3934,8 +3998,8 @@ impl CacheApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(bullet(format!("Docker containers with mounts under {} are stopped with docker stop.", vol.mount)))
-                    .child(bullet(format!("The cache for {} is then switched back on and {} is mounted through it again.", vol.id, vol.mount)))
+                    .child(bullet(format!("Docker and Podman containers with mounts under {} are stopped with docker/podman stop.", vol.mount)))
+                    .child(bullet(format!("{doing} ({})", vol.id)))
                     .child(bullet("Stopped containers are not restarted automatically \u{2014} start them again afterwards.".to_string())),
             )
             .child(
@@ -3965,11 +4029,11 @@ impl CacheApp {
                     ))
                     .child(primary_button_enabled(
                         "stop-confirm",
-                        "Stop & activate",
+                        if deact { "Stop & deactivate" } else { "Stop & activate" },
                         None,
                         !busy,
                         cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
-                            this.confirm_stop_activate(idx, cx);
+                            this.confirm_stop(idx, deact, cx);
                         }),
                     )),
             );
@@ -7038,6 +7102,13 @@ mod tests {
         assert_eq!(parse_portal_scheme("(<<uint32 1>>,)\n"), Some(true));
         assert_eq!(parse_portal_scheme("(<<uint32 2>>,)\n"), Some(false));
         assert_eq!(parse_portal_scheme("(<<uint32 0>>,)\n"), None);
+    }
+
+    #[test]
+    fn container_hint_matches_docker_and_podman_only() {
+        assert!(container_hint("could not unmount /mnt/x \u{2014} still in use. Still in use by Docker containers: a.").is_some());
+        assert!(container_hint("Still in use by Podman container: p.").is_some());
+        assert!(container_hint("could not unmount /mnt/x \u{2014} still in use. Still in use by 3 processes: node (1).").is_none());
     }
 
     #[test]

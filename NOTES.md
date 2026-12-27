@@ -222,6 +222,31 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## VM end-to-end test + follow-ups
+
+- Installed system packages for the test: `qemu-base`, `mtools`. `vm-test.sh`
+  downloads Debian 13 genericcloud (326M) into `$VM_DIR` (/tmp/tiercache-vm), builds
+  a NoCloud seed FAT image (label cidata) with the helper (base64) and two stage
+  scripts, attaches a 4 GiB NVMe (`-device nvme,drive=ssd`) and a 1 GiB virtio HDD,
+  boots with `-nic user`, console on ttyS0.
+  Stage 1: symlink Debian /usr/sbin tools into /usr/bin (helper hardcodes Arch
+  paths), format vdc1 ext4, run `setup /dev/nvme0n1 /dev/vdc1 1024`, verify
+  mount/mapper/file, deactivate, activate, install vm-stage2.service and reboot.
+  Stage 2 (after boot): wait for /mnt/vmdata mounted through
+  /dev/mapper/vmdata-cache, verify status + file, deactivate, `remove-disk vmdata`,
+  check slices/unit/fstab/registry, poweroff. Result: 10/10 checks pass. remove-disk
+  no longer requires `find_optane()` (checks partitions share one cache disk
+  different from the origin), so it also works with non-Optane cache SSDs.
+- Follow-up UX: `notify-send -a TierCache -u critical` on SMART worsening (plus
+  toast + Activity); container detection covers Podman too
+  (`container_blockers_using`), `mount_busy_detail` names Docker/Podman separately,
+  `stop_container_blockers` stops both; new helper `stop-blockers-deactivate` and GUI
+  `deactivate_hint` + "Stop containers & deactivate…" + generalized stop confirm
+  modal (stop_confirm: Option<(idx, bool deactivates)>). Tests: helper 10, GUI 7.
+  Live refusal paths checked (unknown id, active frossbit); real stop/deactivate was
+  not executed against real containers. Keyboard focus rings/Tab order still NOT
+  implemented. Real reboot check of podaci still pending (user action).
+
 ## Quick wins + real value batch (after TierCache rename)
 
 - git repo initialised (`main`, commit "TierCache 0.2.0", tag v0.2.0) before this batch.
