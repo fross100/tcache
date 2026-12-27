@@ -780,31 +780,37 @@ fn collect_volume(spec: &VolSpec) -> VolumeStatus {
 fn collect_optane() -> OptaneInfo {
     let mut info = OptaneInfo::default();
 
-    let Some((ctrl, _optane_block_dev, model)) = find_optane() else {
+    let Some((ctrl, block, model)) = find_optane() else {
         return info;
     };
 
     info.model = model.trim().to_string();
-    info.firmware = read_trim(format!("/sys/class/nvme/{ctrl}/firmware_rev")).unwrap_or_default();
-    info.serial = read_trim(format!("/sys/class/nvme/{ctrl}/serial")).unwrap_or_default();
-    info.capacity_bytes = block_bytes(&format!("{ctrl}n1"));
-
-    if let Ok(pci) = fs::canonicalize(format!("/sys/class/nvme/{ctrl}/device")) {
-        let speed = read_trim(pci.join("current_link_speed")).unwrap_or_default();
-        let width = read_trim(pci.join("current_link_width")).unwrap_or_default();
-        let speed = speed.replace(" PCIe", "").replace("GT/s", "GT/s");
-        if !speed.is_empty() && !width.is_empty() {
-            info.link_speed = format!("{speed} x{width}");
+    info.capacity_bytes = block_bytes(&block);
+    if !ctrl.is_empty() {
+        info.firmware = read_trim(format!("/sys/class/nvme/{ctrl}/firmware_rev")).unwrap_or_default();
+        info.serial = read_trim(format!("/sys/class/nvme/{ctrl}/serial")).unwrap_or_default();
+        if let Ok(pci) = fs::canonicalize(format!("/sys/class/nvme/{ctrl}/device")) {
+            let speed = read_trim(pci.join("current_link_speed")).unwrap_or_default();
+            let width = read_trim(pci.join("current_link_width")).unwrap_or_default();
+            if !speed.is_empty() && !width.is_empty() {
+                info.link_speed = format!("{} x{}", speed.replace(" PCIe", ""), width);
+            }
         }
+    } else {
+        info.serial = read_trim(format!("/sys/class/block/{block}/device/serial")).unwrap_or_default();
+        info.firmware = read_trim(format!("/sys/class/block/{block}/device/rev")).unwrap_or_default();
     }
 
-    if let Ok(out) = run(SMARTCTL, &["-j", "-a", &format!("/dev/{ctrl}")]) {
+    if let Some(out) = run_any(SMARTCTL, &["-j", "-a", &format!("/dev/{block}")]) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
             info.health_ok = v.pointer("/smart_status/passed").and_then(|x| x.as_bool()).unwrap_or(false);
             info.temperature_c = v.pointer("/temperature/current").and_then(|x| x.as_i64());
             let log = v.get("nvme_smart_health_information_log");
             info.percentage_used = log.and_then(|l| l.get("percentage_used")).and_then(|x| x.as_u64());
-            info.power_on_hours = log.and_then(|l| l.get("power_on_hours")).and_then(|x| x.as_u64());
+            info.power_on_hours = log
+                .and_then(|l| l.get("power_on_hours"))
+                .and_then(|x| x.as_u64())
+                .or_else(|| v.get("power_on_hours").and_then(|x| x.as_u64()));
             info.media_errors = log.and_then(|l| l.get("media_errors")).and_then(|x| x.as_u64());
             let tb = |key: &str| -> Option<f64> {
                 log.and_then(|l| l.get(key))
@@ -820,19 +826,46 @@ fn collect_optane() -> OptaneInfo {
     info
 }
 
-/// (nvme controller like "nvme1", block disk like "nvme1n1", model) of the Optane SSD.
+/// (nvme controller like "nvme1" or "" for SATA, block disk like "nvme1n1"/"sdb", model)
+/// of the cache drive: the Optane drive when one is present, otherwise whichever disk
+/// currently hosts the registry's cache-data partitions (any SSD/NVMe works).
 fn find_optane() -> Option<(String, String, String)> {
-    let entries = fs::read_dir("/sys/class/nvme").ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let model = read_trim(format!("/sys/class/nvme/{name}/model")).unwrap_or_default();
-        let upper = model.to_ascii_uppercase();
-        if upper.contains("MEMPEK") || upper.contains("OPTANE") {
-            let block = format!("{name}n1");
-            if Path::new(&format!("/sys/class/block/{block}")).exists() {
-                return Some((name, block, model));
+    if let Ok(entries) = fs::read_dir("/sys/class/nvme") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let model = read_trim(format!("/sys/class/nvme/{name}/model")).unwrap_or_default();
+            let upper = model.to_ascii_uppercase();
+            if upper.contains("MEMPEK") || upper.contains("OPTANE") {
+                let block = format!("{name}n1");
+                if Path::new(&format!("/sys/class/block/{block}")).exists() {
+                    return Some((name, block, model));
+                }
             }
         }
+    }
+    for v in load_volumes() {
+        let part = part_dev(&v.data_partuuid);
+        if part.is_empty() {
+            continue;
+        }
+        let disk = parent_disk(&part);
+        if disk.is_empty() || !Path::new(&format!("/sys/class/block/{disk}")).exists() {
+            continue;
+        }
+        let ctrl = if disk.starts_with("nvme") {
+            disk.rsplit_once('n').map(|(c, _)| c.to_string()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let model = if !ctrl.is_empty() {
+            read_trim(format!("/sys/class/nvme/{ctrl}/model")).filter(|m| !m.is_empty()).unwrap_or_else(|| disk_model(&disk))
+        } else {
+            disk_model(&disk)
+        };
+        if model.is_empty() && ctrl.is_empty() {
+            continue;
+        }
+        return Some((ctrl, disk, model));
     }
     None
 }

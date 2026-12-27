@@ -128,6 +128,7 @@ done
 say "boot mount source: $src"
 findmnt /mnt/vmdata -o SOURCE,TARGET,FSTYPE >> "$LOG" 2>&1
 /usr/local/libexec/optane-cache-helper status >> "$LOG" 2>&1
+/usr/local/libexec/optane-cache-helper check >> "$LOG" 2>&1
 echo "after-boot" > /mnt/vmdata/boot.txt 2>>"$LOG" && cat /mnt/vmdata/boot.txt >> "$LOG" 2>&1
 say "--- deactivate before remove"
 /usr/local/libexec/optane-cache-helper deactivate vmdata >> "$LOG" 2>&1
@@ -225,6 +226,8 @@ check "hello-through-cache" "wrote and read a file through the cache"
 check "STAGE2 boot start" "VM rebooted into stage 2"
 check "boot mount source: /dev/mapper/vmdata-cache" "cache came back automatically after reboot"
 check "after-boot" "file readable through cache after reboot"
+check '"model":"QEMU NVMe Ctrl"' "non-Optane NVMe recognized as cache drive (status)"
+check '"name":"Cache drive"' "check reports the cache drive row"
 check "removed from the cache" "remove-disk succeeded"
 check "STAGE2 done" "stage 2 finished"
 echo

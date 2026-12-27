@@ -414,15 +414,21 @@ on this box.
   (`~/.local/share/icons/hicolor/scalable/apps/optane-cache.svg`); overridable dirs
   and `SKIP_HELPER=1` for packaging/tests. Version 0.2.0, shown in Settings →
   Stored settings; `optane-cache-gui --version` prints it.
+- **Any SSD/NVMe as cache drive**: the helper prefers an Intel Optane when present
+  and otherwise uses whichever disk hosts the registry's cache-data partitions
+  (`find_optane` fallback; SMART/temperature/firmware/serial read per block device).
+  The UI now says "cache drive"/"SSD" instead of "Optane" in tiles, hints, wizard,
+  add-disk dialog and footer. `remove-disk` no longer depends on the Optane model.
 - **VM end-to-end test** (`vm-test.sh`): boots a throwaway Debian 13 cloud VM under
-  QEMU/KVM (image cached in `/tmp/tiercache-vm`) with a spare 4 GiB NVMe "SSD" and a
-  1 GiB HDD, then runs the real helper inside it: first setup (partition, units,
-  fstab, registry, mount through dm-cache), write/read a file, deactivate, activate,
-  reboot, verify the cache came back automatically with the file readable, then
-  remove-disk and verify the slices are gone and files still readable. 10/10 checks
-  pass. Needs `qemu-base`, `mtools`, `dosfstools`, `/dev/kvm`; the helper's hardcoded
-  `/usr/bin` tool paths are symlinked to `/usr/sbin` inside the VM. `remove-disk` no
-  longer depends on the Optane model string, so it works with any cache SSD.
+  QEMU/KVM (image cached in `/tmp/tiercache-vm`) with a spare 4 GiB NVMe "SSD"
+  (`-device nvme`, model "QEMU NVMe Ctrl", not an Optane) and a 1 GiB HDD, then runs
+  the real helper inside it: first setup (partition, units, fstab, registry, mount
+  through dm-cache), write/read a file, deactivate, activate, reboot, verify the
+  cache came back automatically with the file readable, status/check recognize the
+  non-Optane NVMe as the cache drive, then remove-disk and verify the slices are
+  gone and files still readable. 12/12 checks pass. Needs `qemu-base`, `mtools`,
+  `dosfstools`, `/dev/kvm`; the helper's hardcoded `/usr/bin` tool paths are
+  symlinked to `/usr/sbin` inside the VM.
 - Tests: `cargo test --bin optane-cache-helper` (10 tests: size allocation/parsing,
   dm status parsing, mount blocker text, unit dependency parsing incl. the malformed
   missing-hyphen form, ExecStart partuuids) and `cargo test --bin optane-cache-gui`

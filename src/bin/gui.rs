@@ -2344,7 +2344,7 @@ impl CacheApp {
                 fmt_bytes(s.optane.capacity_bytes),
                 s.volumes.len()
             ),
-            _ => "Intel Optane M10 \u{00b7} dm-cache write-back dashboard".to_string(),
+            _ => "SSD cache for hard disks \u{00b7} write-back dashboard".to_string(),
         };
         let (title, subtitle): (&'static str, String) = match self.page {
             Page::Dashboard => ("Dashboard", device_subtitle),
@@ -2587,7 +2587,7 @@ impl CacheApp {
         let hit_rate = if reads > 0 { hits as f64 / reads as f64 * 100.0 } else { 0.0 };
         let hit_value = if reads > 0 { format!("{hit_rate:.1}%") } else { "\u{2014}".to_string() };
         let hit_sub = if reads > 0 {
-            format!("{} of {} reads from Optane", fmt_num(hits), fmt_num(reads))
+            format!("{} of {} reads from the cache", fmt_num(hits), fmt_num(reads))
         } else {
             "No reads measured yet".to_string()
         };
@@ -2616,7 +2616,7 @@ impl CacheApp {
         let a = stat_tile("Read hit rate", hit_value, hit_sub, pal().text);
         let b = stat_tile("Cache in use", usage_value, usage_sub, pal().text);
         let c = stat_tile("Unwritten data", dirty_value, dirty_sub, if dirty > 0 { pal().accent } else { pal().text });
-        let d = stat_tile("Optane", temp_value, temp_sub, pal().text);
+        let d = stat_tile("Cache drive", temp_value, temp_sub, pal().text);
         if content_w >= 860.0 {
             div().flex().gap(px(12.)).child(a).child(b).child(c).child(d)
         } else {
@@ -2753,7 +2753,7 @@ impl CacheApp {
             (
                 "Cache deactivated".to_string(),
                 format!(
-                    "{} is mounted directly from {}. The Optane slice is kept, so Activate cache restores the warm cache in under a second.",
+                    "{} is mounted directly from {}. The cache slice is kept, so Activate cache restores the warm cache in under a second.",
                     vol.mount, direct
                 ),
             )
@@ -2779,7 +2779,7 @@ impl CacheApp {
         let caption = if let Some(label) = &busy {
             label.to_string()
         } else if deactivated {
-            "Cached blocks on the Optane are kept, so it starts warm.".to_string()
+            "Cached blocks on the SSD are kept, so it starts warm.".to_string()
         } else {
             "If the mount is busy (programs using it), close them first.".to_string()
         };
@@ -2854,7 +2854,7 @@ impl CacheApp {
                             .min_w(px(0.))
                             .text_size(px(12.))
                             .text_color(rgb(pal().text_3))
-                            .child("Removing frees its Optane slices; the files on the disk stay untouched."),
+                            .child("Removing frees its cache slices; the files on the disk stay untouched."),
                     )
                     .when(!is_busy, |d| {
                         d.child(
@@ -2963,7 +2963,7 @@ impl CacheApp {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(13.)).text_color(rgb(pal().text_2)).child("Optane cache slice"))
+                    .child(div().text_size(px(13.)).text_color(rgb(pal().text_2)).child("Cache slice"))
                     .child(div().font_family(MONO).text_size(px(13.)).text_color(rgb(pal().text_2)).child(slice_caption)),
             )
             .child(fill);
@@ -2972,9 +2972,9 @@ impl CacheApp {
         let is_wb = vol.mode == "writeback";
         let is_wt = vol.mode == "writethrough";
         let mode_hint = if is_wb {
-            "Writes land on the Optane first \u{2014} faster, but unwritten data is lost if the Optane dies."
+            "Writes land on the SSD first \u{2014} faster, but unwritten data is lost if the SSD dies."
         } else if is_wt {
-            "Writes go to the Optane and the HDD \u{2014} slower writes, safe if the Optane fails."
+            "Writes go to the SSD and the HDD \u{2014} slower writes, safe if the SSD fails."
         } else {
             "Mode is being changed or reported in an unexpected state."
         };
@@ -3032,7 +3032,7 @@ impl CacheApp {
                             .text_size(px(13.))
                             .line_height(px(18.))
                             .text_color(rgb(pal().accent_text))
-                            .child("Turn write-back on? Unwritten data will live only on the Optane until it is flushed; if the Optane fails, recent writes are lost."),
+                            .child("Turn write-back on? Unwritten data will live only on the SSD until it is flushed; if the SSD fails, recent writes are lost."),
                     )
                     .child(
                         div()
@@ -3252,7 +3252,7 @@ impl CacheApp {
                         div()
                             .text_size(px(13.))
                             .text_color(rgb(pal().text_2))
-                            .child(format!("{model} \u{00b7} {} Optane cache slice", fmt_bytes(cache_bytes))),
+                            .child(format!("{model} \u{00b7} {} cache slice", fmt_bytes(cache_bytes))),
                     ),
             )
             .child(
@@ -3567,7 +3567,7 @@ impl CacheApp {
                         div()
                             .text_size(px(13.))
                             .text_color(rgb(pal().text_3))
-                            .child("The 'Cache during the pass' column shows whether those numbers came from the Optane cache or the HDD."),
+                            .child("The 'Cache during the pass' column shows whether those numbers came from the SSD cache or the HDD."),
                     )
                     .into_any_element()
             }
@@ -3755,7 +3755,7 @@ impl CacheApp {
                 .text_size(px(13.))
                 .text_color(rgb(pal().text_3))
                 .child(format!(
-                    "{} disks \u{00b7} {} free on the Optane for new cache slices{}",
+                    "{} disks \u{00b7} {} free on the cache drive for new cache slices{}",
                     report.disks.len(),
                     fmt_bytes(report.optane_free_bytes),
                     if self.disks_loading { " \u{00b7} updating\u{2026}" } else { "" }
@@ -3763,7 +3763,7 @@ impl CacheApp {
         );
         for d in &report.disks {
             let (role_fg, role_bg, role_bd, icon_fg, icon_bg, role_label) = match d.role.as_str() {
-                "cache" => (pal().accent, pal().accent_tint, pal().accent_border, pal().accent, pal().accent_tint, "Optane cache"),
+                "cache" => (pal().accent, pal().accent_tint, pal().accent_border, pal().accent, pal().accent_tint, "Cache drive"),
                 "system" => (pal().text_2, pal().surface_2, pal().border, pal().text_2, pal().surface_2, "System disk"),
                 _ => (pal().teal, pal().teal_tint, pal().teal_border, pal().teal, pal().teal_tint, "Data disk"),
             };
@@ -4131,7 +4131,7 @@ impl CacheApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(bullet("The Optane cache slices (metadata + cache data) reserved for this disk are deleted and freed for other disks.".to_string()))
+                    .child(bullet("The cache slices (metadata + cache data) reserved for this disk are deleted and freed for other disks.".to_string()))
                     .child(bullet(format!("The hard disk itself and every file on it stay untouched; it keeps mounting as a plain disk at {}.", vol.mount)))
                     .child(bullet("Its cache boot entry and registry entry are removed. You can add the disk again later with Add disk.".to_string())),
             )
@@ -4526,7 +4526,7 @@ impl CacheApp {
             .child(toggle_row(
                 "set-confirm-wb",
                 "Ask before turning write-back on",
-                "Write-back keeps unwritten blocks only on the Optane until they are flushed. When off, Write-back is applied immediately.",
+                "Write-back keeps unwritten blocks only on the SSD until they are flushed. When off, Write-back is applied immediately.",
                 s.confirm_writeback,
                 accent,
                 cx.listener(|this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
@@ -4720,7 +4720,7 @@ impl CacheApp {
                                     .text_size(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal().text))
-                                    .child("Add a disk to the Optane cache"),
+                                    .child("Add a disk to the cache"),
                             )
                             .child(
                                 div()
@@ -4746,12 +4746,12 @@ impl CacheApp {
         let space_ok = free_bytes >= 128 * 1024 * 1024 + 1024 * 1024 * 1024 + 32 * 1024 * 1024;
         let space_text = match choices {
             Some(_) => format!(
-                "Optane cache: {} assigned of {} \u{00b7} {} free (largest gap)",
+                "Cache drive: {} assigned of {} \u{00b7} {} free (largest gap)",
                 fmt_bytes(cache_bytes),
                 fmt_bytes(total_bytes),
                 fmt_bytes(free_bytes)
             ),
-            None => "Checking Optane free space\u{2026}".to_string(),
+            None => "Checking cache drive free space\u{2026}".to_string(),
         };
         let space_row = div()
             .flex()
@@ -4795,7 +4795,7 @@ impl CacheApp {
         let mut any_selectable = false;
         if let Some(c) = choices {
             if c.items.is_empty() {
-                list = list.child(div().text_size(px(13.)).text_color(rgb(pal().text_2)).child("No block devices were found besides the Optane itself."));
+                list = list.child(div().text_size(px(13.)).text_color(rgb(pal().text_2)).child("No block devices were found besides the cache drive itself."));
             }
             for (row_i, item) in c.items.iter().enumerate() {
                 let selectable = (item.state == "available" || item.state == "needs_unmount") && !ui.busy;
@@ -4986,7 +4986,7 @@ impl CacheApp {
                             .child(if space_ok {
                                 "Connect a new HDD or SSD that has a partitioned filesystem and press Rescan. Disks already cached or holding the system are listed above but cannot be picked."
                             } else {
-                                "All of the Optane is already assigned to existing cache slices. To cache another disk, free Optane space first (deactivate a volume and repartition the Optane), then attach the new disk and press Rescan."
+                                "All of the cache drive is already assigned to existing cache slices. To cache another disk, free cache space first (deactivate a volume and repartition the cache drive), then attach the new disk and press Rescan."
                             }),
                     )
                     .into_any_element(),
@@ -4994,7 +4994,7 @@ impl CacheApp {
         }
 
         let busy_caption = if ui.busy {
-            "Unmounting, partitioning the Optane and building the cache\u{2026}".to_string()
+            "Unmounting, partitioning the cache drive and building the cache\u{2026}".to_string()
         } else {
             format!(
                 "A slice needs 128 MiB metadata + at least 1 GiB cache data; the rest of the largest free gap is used. Up to {} free per disk.",
@@ -5091,7 +5091,7 @@ impl CacheApp {
                 vol.mount, raw
             )))
             .child(bullet(format!("dm-cache-{}.service is disabled, so future boots start without the cache.", vol.id)))
-            .child(bullet("The Optane cache slice and its metadata are kept untouched, so Activate cache restores the warm cache in under a second.".to_string()))
+            .child(bullet("The cache slice and its metadata are kept untouched, so Activate cache restores the warm cache in under a second.".to_string()))
             .child(bullet("Close anything using the mount first: if it is busy, nothing is changed and you can retry.".to_string()));
 
         let buttons = if is_busy {
@@ -5989,7 +5989,8 @@ impl CacheApp {
     fn render_footer(&self) -> impl IntoElement {
         let left = match &self.status {
             Some(s) if !s.optane.model.is_empty() => format!(
-                "Optane M10 \u{00b7} firmware {} \u{00b7} PCIe {} \u{00b7} {} written \u{00b7} {} power-on hours",
+                "{} \u{00b7} firmware {} \u{00b7} link {} \u{00b7} {} written \u{00b7} {} power-on hours",
+                s.optane.model,
                 s.optane.firmware,
                 s.optane.link_speed,
                 s.optane.data_written_tb.map(|t| format!("{t:.1} TB")).unwrap_or_else(|| "n/a".into()),

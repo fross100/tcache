@@ -222,6 +222,25 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## Generalized cache drive (any SSD/NVMe)
+
+- `find_optane()` now first looks for an Optane model as before, then falls back to
+  the disk of the first registry volume's cache-data partition (derives nvme ctrl
+  from the block name when NVMe, reads model from /sys/class/nvme/<ctrl>/model or
+  `disk_model`, SATA falls back to /sys/class/block/<disk>/device/model; empty model+
+  empty ctrl is skipped). `collect_optane()` reads capacity from the block device,
+  firmware/serial/pcie from the nvme ctrl when present, else sysfs device
+  serial/rev; SMART via `smartctl -j -a /dev/<block>` (works for NVMe namespace and
+  SATA); cache_data_bytes unchanged. This automatically generalizes free-space
+  (add-disk), Disks page `cache` role, Health "Cache drive" row, status tile.
+- GUI wording: "Optane" replaced with "cache drive"/"SSD"/"cache" in visible strings
+  (stat tile "Cache drive", hints, wizard, add-disk dialog, footer now
+  "<model> · firmware ... · link ..." with model included). Internal names, unit
+  names, paths, config dir unchanged.
+- VM test extended: stage 2 runs `helper check`; new checks `"model":"QEMU NVMe Ctrl"`
+  and `"name":"Cache drive"` -> 12/12 pass. Live check on host unchanged
+  (INTEL MEMPEK1J016GA, 18 ok / 2 warn / 0 fail). Tests 10 + 7 pass.
+
 ## VM end-to-end test + follow-ups
 
 - Installed system packages for the test: `qemu-base`, `mtools`. `vm-test.sh`
