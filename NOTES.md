@@ -222,6 +222,20 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## Inline controls focusable + install.sh --uninstall
+
+Inline custom controls wrapped with `with_focus` (map gained static set-confirm-wb /
+set-confirm-deact and tuple bases stop-blockers-button, remove-disk-button,
+stop-deact-button, confirm-wb, cancel-wb, disk-row, wiz-cache, wiz-target): the
+missing-card link rows, write-back confirm buttons, disk rows, wizard option cards,
+settings toggle rows and accent swatches are now Tab stops with focus rings; Enter
+activates them (verified: Tab to "Ask before turning write-back on", Enter flipped
+confirm_writeback to false in settings.json). Auto-scroll of the focused control into
+view is NOT implemented (GPUI has no scroll-to-focused helper; main scroll stays put).
+install.sh `--uninstall` removes GUI, desktop entry, icon, helper (sudo) and prints
+what is kept (settings, registry, units, fstab, udev, sudoers); tested in temp dirs.
+Repo pushed to GitHub.
+
 ## Renamed TierCache -> TCache
 
 Display/brand strings, window title, desktop entry Name, Cargo package (name `tcache`,

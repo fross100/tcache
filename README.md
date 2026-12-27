@@ -429,6 +429,10 @@ on this box.
   (`find_optane` fallback; SMART/temperature/firmware/serial read per block device).
   The UI now says "cache drive"/"SSD" instead of "Optane" in tiles, hints, wizard,
   add-disk dialog and footer. `remove-disk` no longer depends on the Optane model.
+- **Uninstall**: `./install.sh --uninstall` removes the GUI binary, desktop entry,
+  icon and (with sudo) the helper; it keeps settings, the volume registry, cache
+  units, fstab and udev rule so existing cached volumes keep working (the script
+  prints the list).
 - **VM end-to-end test** (`vm-test.sh`): boots a throwaway Debian 13 cloud VM under
   QEMU/KVM (image cached in `/tmp/tcache-vm`) with a spare 4 GiB NVMe "SSD"
   (`-device nvme`, model "QEMU NVMe Ctrl", not an Optane) and a 1 GiB HDD, then runs

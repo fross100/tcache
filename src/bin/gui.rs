@@ -2988,7 +2988,7 @@ impl CacheApp {
                                 .child("Containers are holding this folder."),
                         )
                         .child(
-                            div()
+                            with_focus(div()
                                 .id(("stop-blockers-button", idx))
                                 .flex_none()
                                 .cursor_pointer()
@@ -3000,7 +3000,7 @@ impl CacheApp {
                                     this.stop_confirm = Some((idx, false));
                                     cx.notify();
                                 }))
-                                .child("Stop containers & activate\u{2026}"),
+                                .child("Stop containers & activate\u{2026}"), format!("stop-blockers-button-{idx}"), true),
                         ),
                 )
             })
@@ -3020,7 +3020,7 @@ impl CacheApp {
                     )
                     .when(!is_busy, |d| {
                         d.child(
-                            div()
+                            with_focus(div()
                                 .id(("remove-disk-button", idx))
                                 .flex_none()
                                 .cursor_pointer()
@@ -3031,7 +3031,7 @@ impl CacheApp {
                                 .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
                                     this.request_remove(idx, cx);
                                 }))
-                                .child("Remove from cache\u{2026}"),
+                                .child("Remove from cache\u{2026}"), format!("remove-disk-button-{idx}"), true),
                         )
                     }),
             )
@@ -3202,7 +3202,7 @@ impl CacheApp {
                             .flex_none()
                             .gap(px(8.))
                             .child(
-                                div()
+                                with_focus(div()
                                     .id(("confirm-wb", idx))
                                     .px(px(12.))
                                     .py(px(8.))
@@ -3216,10 +3216,10 @@ impl CacheApp {
                                     .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
                                         this.request_mode(idx, "writeback", cx);
                                     }))
-                                    .child("Enable"),
+                                    .child("Enable"), format!("confirm-wb-{idx}"), true),
                             )
                             .child(
-                                div()
+                                with_focus(div()
                                     .id(("cancel-wb", idx))
                                     .px(px(12.))
                                     .py(px(8.))
@@ -3233,7 +3233,7 @@ impl CacheApp {
                                         this.confirm_writeback = None;
                                         cx.notify();
                                     }))
-                                    .child("Cancel"),
+                                    .child("Cancel"), format!("cancel-wb-{idx}"), true),
                             ),
                     ),
             );
@@ -3354,7 +3354,7 @@ impl CacheApp {
                                 .child("Containers are holding this folder."),
                         )
                         .child(
-                            div()
+                            with_focus(div()
                                 .id(("stop-deact-button", idx))
                                 .flex_none()
                                 .cursor_pointer()
@@ -3366,7 +3366,7 @@ impl CacheApp {
                                     this.stop_confirm = Some((idx, true));
                                     cx.notify();
                                 }))
-                                .child("Stop containers & deactivate\u{2026}"),
+                                .child("Stop containers & deactivate\u{2026}"), format!("stop-deact-button-{idx}"), true),
                         ),
                 )
             })
@@ -4535,7 +4535,7 @@ impl CacheApp {
                         .child("\u{2713}"),
                 );
             }
-            swatches = swatches.child(sw);
+            swatches = swatches.child(with_focus(sw, format!("set-accent-{}", choice as usize), true));
         }
         let appearance_body = div()
             .flex()
@@ -5102,7 +5102,7 @@ impl CacheApp {
                 } else {
                     row = row.opacity(0.72);
                 }
-                list = list.child(row);
+                list = list.child(with_focus(row, format!("disk-row-{row_i}"), selectable));
             }
         } else if ui.loading {
             list = list.child(div().py(px(12.)).text_size(px(13.)).text_color(rgb(pal().text_2)).child("Scanning disks\u{2026}"));
@@ -5578,7 +5578,7 @@ impl CacheApp {
                             } else {
                                 card = card.opacity(0.62);
                             }
-                            grid = grid.child(card);
+                            grid = grid.child(with_focus(card, format!("wiz-cache-{i}"), selectable));
                         }
                         col = col.child(grid);
                     }
@@ -5701,7 +5701,7 @@ impl CacheApp {
                                     },
                                 ));
                             }
-                            grid = grid.child(card);
+                            grid = grid.child(with_focus(card, format!("wiz-target-{i}"), selectable));
                         }
                         col = col.child(grid);
                         if n_sel == 0 {
@@ -7051,7 +7051,7 @@ fn toggle_row(
     accent: u32,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex()
         .items_center()
@@ -7076,7 +7076,8 @@ fn toggle_row(
                 .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(pal().text)).child(title))
                 .child(div().text_size(px(13.)).line_height(px(18.)).text_color(rgb(pal().text_3)).child(desc)),
         )
-        .child(toggle_switch(on, accent))
+        .child(toggle_switch(on, accent));
+    with_focus(el, id.to_string(), true)
 }
 
 // ---------------------------------------------------------------- setup wizard widgets
@@ -7186,19 +7187,20 @@ thread_local! {
 
 /// Create one stable FocusHandle per focusable control id (called once in CacheApp::new).
 fn init_focus_map(cx: &mut Context<CacheApp>) {
-    const STATIC_IDS: [&str; 38] = [
+    const STATIC_IDS: &[&str] = &[
         "activity", "add-cancel", "add-confirm", "add-disk-button", "add-disk-x", "add-rescan",
         "bench-again", "bench-cancel", "bench-done-close", "bench-run", "dashboard", "deact-cancel",
         "deact-confirm", "deact-x", "disk-warning-health", "disk-warning-open", "disks", "error-refresh",
         "guide-control", "guide-first-setup", "guide-recovery", "health", "refresh-button",
         "remove-cancel", "remove-confirm", "remove-x", "settings", "settings-reset", "stop-cancel",
         "stop-confirm", "stop-x", "wiz-even", "wizard-back", "wizard-close", "wizard-primary",
-        "wizard-rescan", "sidebar-toggle", "health-copy-0",
+        "wizard-rescan", "sidebar-toggle", "health-copy-0", "set-confirm-wb", "set-confirm-deact",
     ];
-    const TUPLE_BASES: [&str; 14] = [
+    const TUPLE_BASES: &[&str] = &[
         "activate-button", "bench-button", "bench-dur", "deactivate-button", "flush-button",
         "health-copy", "mode-wb", "mode-wt", "set-bench", "set-poll", "set-theme", "smart-test",
-        "set-accent", "shortcut-key",
+        "set-accent", "shortcut-key", "stop-blockers-button", "remove-disk-button",
+        "stop-deact-button", "confirm-wb", "cancel-wb", "disk-row", "wiz-cache", "wiz-target",
     ];
     FOCUS_MAP.with(|m| {
         let mut m = m.borrow_mut();
