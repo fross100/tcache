@@ -1,0 +1,29 @@
+[package]
+name = "tiercache"
+version = "0.2.0"
+edition = "2024"
+description = "TierCache: GPUI dashboard for SSD-cached hard disks (formerly Optane Cache)"
+
+[lib]
+name = "optane_cache"
+path = "src/lib.rs"
+
+[[bin]]
+name = "optane-cache-gui"
+path = "src/bin/gui.rs"
+
+[[bin]]
+name = "optane-cache-helper"
+path = "src/bin/helper.rs"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+debug = false
+strip = true

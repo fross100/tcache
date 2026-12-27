@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Optane Cache
+GenericName=Disk Cache Monitor
+Comment=Monitor and control the Optane dm-cache volumes
+Exec=/home/fross/.local/bin/optane-cache-gui
+Icon=optane-cache
+Terminal=false
+Categories=System;Filesystem;
+Keywords=optane;cache;dm-cache;disk;ssd;hdd;primocache;
+StartupNotify=false
+StartupWMClass=optane-cache

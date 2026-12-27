@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=TierCache
+GenericName=SSD cache manager
+Comment=Write-back cache for hard disks using a spare SSD or NVMe drive
+Exec=__EXEC__
+Icon=optane-cache
+Terminal=false
+Categories=System;Utility;Settings;Monitor;
+Keywords=cache;ssd;optane;disk;hdd;dm-cache;
+StartupNotify=true
+StartupWMClass=optane-cache

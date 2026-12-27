@@ -1,0 +1,16 @@
+[Unit]
+Description=Optane dm-cache writeback for /mnt/podaci (sda1)
+DefaultDependencies=no
+Requires=dev-disk-by\x2dpartuuid-a8e7ea3b\x2dce80\x2d49e1\x2db079\x2d9dcd293af8a6.device dev-disk-by\x2dpartuuid-37349d2e\x2dc366\x2d4cda\x2d9d7f\x2d82a4880df6d8.device dev-disk-by\x2dpartuuid-cc6fc73f\x2d0e92\x2d4e3f\x2da330\x2d388883b75c50.device
+After=dev-disk-by\x2dpartuuid-a8e7ea3b\x2dce80\x2d49e1\x2db079\x2d9dcd293af8a6.device dev-disk-by\x2dpartuuid-37349d2e\x2dc366\x2d4cda\x2d9d7f\x2d82a4880df6d8.device dev-disk-by\x2dpartuuid-cc6fc73f\x2d0e92\x2d4e3f\x2da330\x2d388883b75c50.device
+Before=local-fs-pre.target umount.target
+Conflicts=umount.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/modprobe -a dm_cache dm_cache_smq
+ExecStart=/usr/bin/dmsetup create podaci-cache --table "0 3907022543 cache /dev/disk/by-partuuid/a8e7ea3b-ce80-49e1-b079-9dcd293af8a6 /dev/disk/by-partuuid/37349d2e-c366-4cda-9d7f-82a4880df6d8 /dev/disk/by-partuuid/cc6fc73f-0e92-4e3f-a330-388883b75c50 128 2 writeback metadata2 smq 0"
+
+[Install]
+WantedBy=local-fs.target
