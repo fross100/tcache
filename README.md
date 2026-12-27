@@ -70,7 +70,9 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
   wizard is not a sidebar item: it pops up by itself on first run while no volumes
   are configured yet (and never again once volumes exist).
 - **Themes**: Dark (original palette) and Light (light surfaces, dark text, deeper
-  accent shades for contrast) plus *Follow system* — which is re-read every 5 s while
+  accent shades for contrast) plus *Follow system*; selected segments (Write-back / Write-through, theme,
+  poll and benchmark tabs, guide tabs) use an accent-tinted background, accent border
+  and accent text so the active choice is clear on both themes — which is re-read every 5 s while
   the app runs, so changing the desktop preference switches the app live. Choose the
   accent in Settings → Appearance.
 - **Responsive layout**: the main area (window width minus the sidebar — 228 px, or

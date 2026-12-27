@@ -222,6 +222,16 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## Active segmented tab contrast (light theme)
+
+`mode_tab` active style changed from `bg(surface_2)` + `hover_border` (nearly
+invisible on light theme) to `bg(accent_tint)` + `text(accent_text)` + border
+`accent_border`; inactive tabs get a transparent 1px border so active/inactive sizes
+match. Applies to every segmented control (cache mode Write-back/Write-through,
+theme tabs, poll/bench tabs, guide tabs). Keyboard focus ring still overrides the
+border with accent. Verified with light+teal settings in headless sway; dashboard.png
+refreshed.
+
 ## Customizable keyboard shortcuts
 
 - Settings.shortcuts: BTreeMap<String,String> (action key -> keystroke string, serde

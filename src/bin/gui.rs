@@ -6629,9 +6629,12 @@ fn mode_tab(
         .font_weight(FontWeight::MEDIUM)
         .child(label);
     let base = if active {
-        base.bg(rgb(pal().surface_2)).text_color(rgb(pal().text)).border_1().border_color(rgb(pal().hover_border))
+        base.bg(rgb(pal().accent_tint))
+            .text_color(rgb(pal().accent_text))
+            .border_1()
+            .border_color(rgb(pal().accent_border))
     } else {
-        base.text_color(rgb(pal().text_2))
+        base.text_color(rgb(pal().text_2)).border_1().border_color(rgba(0x00000000))
     };
     let key = format!("{}-{}", id.0, id.1);
     let el = base
