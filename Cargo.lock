@@ -4756,6 +4756,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tcache"
+version = "0.2.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4815,17 +4826,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "tiercache"
-version = "0.2.0"
-dependencies = [
- "gpui",
- "gpui_platform",
- "libc",
- "serde",
- "serde_json",
 ]
 
 [[package]]

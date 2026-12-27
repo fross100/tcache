@@ -1,7 +1,7 @@
-# TierCache (formerly Optane Cache) — development notes
+# TCache (formerly TierCache / Optane Cache) — development notes
 
-> Renamed and moved to /mnt/podaci/Projects/tiercache on 2026-12-28. Project/crate
-> name is `tiercache`; installed binary/helper/config/service identifiers stay
+> Renamed TierCache -> TCache on 2026-12-28 (previously Optane Cache), folder
+> /mnt/podaci/Projects/tcache. Project/crate name is `tcache`; installed binary/helper/config/service identifiers stay
 > `optane-cache-*` / `dm-cache-*` / `~/.config/optane-cache` because the running
 > system integration depends on them.
 
@@ -222,6 +222,14 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## Renamed TierCache -> TCache
+
+Display/brand strings, window title, desktop entry Name, Cargo package (name `tcache`,
+binaries still `optane-cache-gui`/`optane-cache-helper`), helper unit description and
+VM test labels/prefix now use TCache. Folder moved to /mnt/podaci/Projects/tcache.
+Internal slugs (config dir, helper path, sudoers/udev filenames, app_id) unchanged.
+Screenshot dashboard.png recaptured with the TCache brand.
+
 ## Active segmented tab contrast (light theme)
 
 `mode_tab` active style changed from `bg(surface_2)` + `hover_border` (nearly
@@ -314,7 +322,7 @@ refreshed.
 ## VM end-to-end test + follow-ups
 
 - Installed system packages for the test: `qemu-base`, `mtools`. `vm-test.sh`
-  downloads Debian 13 genericcloud (326M) into `$VM_DIR` (/tmp/tiercache-vm), builds
+  downloads Debian 13 genericcloud (326M) into `$VM_DIR` (/tmp/tcache-vm), builds
   a NoCloud seed FAT image (label cidata) with the helper (base64) and two stage
   scripts, attaches a 4 GiB NVMe (`-device nvme,drive=ssd`) and a 1 GiB virtio HDD,
   boots with `-nic user`, console on ttyS0.
@@ -326,7 +334,7 @@ refreshed.
   check slices/unit/fstab/registry, poweroff. Result: 10/10 checks pass. remove-disk
   no longer requires `find_optane()` (checks partitions share one cache disk
   different from the origin), so it also works with non-Optane cache SSDs.
-- Follow-up UX: `notify-send -a TierCache -u critical` on SMART worsening (plus
+- Follow-up UX: `notify-send -a TCache -u critical` on SMART worsening (plus
   toast + Activity); container detection covers Podman too
   (`container_blockers_using`), `mount_busy_detail` names Docker/Podman separately,
   `stop_container_blockers` stops both; new helper `stop-blockers-deactivate` and GUI
@@ -336,9 +344,9 @@ refreshed.
   not executed against real containers. Keyboard focus rings/Tab order still NOT
   implemented. Real reboot check of podaci still pending (user action).
 
-## Quick wins + real value batch (after TierCache rename)
+## Quick wins + real value batch (after TCache rename)
 
-- git repo initialised (`main`, commit "TierCache 0.2.0", tag v0.2.0) before this batch.
+- git repo initialised (`main`, commit "TCache 0.2.0", tag v0.2.0) before this batch.
 - Helper `unit_device_deps` / `unit_exec_partuuids`: parse Requires=/After= device
   tokens (`\x2d` unescaped; only `dev-disk-by-partuuid-<36 char uuid>.device` is valid,
   anything else is reported malformed) and ExecStart `/dev/disk/by-partuuid/...`

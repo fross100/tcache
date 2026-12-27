@@ -1,8 +1,8 @@
 [package]
-name = "tiercache"
+name = "tcache"
 version = "0.2.0"
 edition = "2024"
-description = "TierCache: GPUI dashboard for SSD-cached hard disks (formerly Optane Cache)"
+description = "TCache: GPUI dashboard for SSD-cached hard disks (formerly Optane Cache)"
 
 [lib]
 name = "optane_cache"

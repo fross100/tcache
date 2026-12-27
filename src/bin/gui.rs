@@ -1,4 +1,4 @@
-//! TierCache - GPUI dashboard for the dm-cache volumes on this machine.
+//! TCache - GPUI dashboard for the dm-cache volumes on this machine.
 //!
 //! The GUI itself runs unprivileged. Every 2 s it asks the root helper
 //! (`sudo -n /usr/local/libexec/optane-cache-helper status`) for a JSON snapshot of
@@ -1855,7 +1855,7 @@ impl CacheApp {
         if !alerts.is_empty() {
             let body = format!("{}. Back up important files and open Health.", alerts.join("; "));
             let _ = Command::new("/usr/bin/notify-send")
-                .args(["-a", "TierCache", "-u", "critical", "Disk health got worse", &body])
+                .args(["-a", "TCache", "-u", "critical", "Disk health got worse", &body])
                 .spawn();
             self.show_toast(format!("Disk health got worse \u{2014} {}", body), ToastKind::Err, cx);
         }
@@ -1863,7 +1863,7 @@ impl CacheApp {
 
     fn diagnostics_json(&self) -> (String, usize) {
         let bundle = serde_json::json!({
-            "app": "TierCache",
+            "app": "TCache",
             "version": APP_VERSION,
             "generated_at": local_datetime(now_epoch()),
             "settings": self.settings,
@@ -2357,7 +2357,7 @@ impl CacheApp {
                             .flex()
                             .flex_col()
                             .gap(px(1.))
-                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal().text)).whitespace_nowrap().child("TierCache"))
+                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal().text)).whitespace_nowrap().child("TCache"))
                             .child(div().text_size(px(12.)).text_color(rgb(pal().text_3)).whitespace_nowrap().child("dm-cache manager")),
                     )
                     .child(sidebar_toggle(
@@ -4737,7 +4737,7 @@ impl CacheApp {
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(pal().text_3))
-                            .child(format!("TierCache v{APP_VERSION} \u{00b7} install or update with install.sh in the project folder.")),
+                            .child(format!("TCache v{APP_VERSION} \u{00b7} install or update with install.sh in the project folder.")),
                     ),
             )
             .child(secondary_button(
@@ -5418,7 +5418,7 @@ impl CacheApp {
         let (heading, description): (&'static str, &'static str) = match w.step {
             SetupStep::Welcome => (
                 "Welcome",
-                "TierCache turns an unused SSD or NVMe drive into a write-back cache for slower hard disks, so hot data loads at SSD speed while your files stay on the HDDs. Nothing is converted or reformatted.",
+                "TCache turns an unused SSD or NVMe drive into a write-back cache for slower hard disks, so hot data loads at SSD speed while your files stay on the HDDs. Nothing is converted or reformatted.",
             ),
             SetupStep::CacheDisk => (
                 "Select the cache drive",
@@ -5453,7 +5453,7 @@ impl CacheApp {
                     .items_center()
                     .gap(px(8.))
                     .child(icon(ICON_LIST_CHECKS, 16., pal().text_2))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(pal().text)).child("TierCache")),
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(pal().text)).child("TCache")),
             )
             .child(div().font_family(MONO).text_size(px(12.)).text_color(rgb(pal().text_3)).child(step_text));
         let mut progress = div().flex().gap(px(4.));
@@ -6339,7 +6339,7 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions { title: Some("TierCache".into()), ..Default::default() }),
+                    titlebar: Some(TitlebarOptions { title: Some("TCache".into()), ..Default::default() }),
                     app_id: Some("optane-cache".into()),
                     window_min_size: Some(size(px(1080.), px(700.))),
                     is_resizable: true,
@@ -6936,7 +6936,7 @@ fn guide_setup() -> gpui::AnyElement {
         .child(g_step(
             "1",
             "One spare SSD makes your hard disks feel faster",
-            "TierCache takes a spare, empty solid-state drive (SSD) and uses it as a fast helper for your slower hard disks. Your files are not stored on the SSD. Instead, the SSD keeps copies of the files and programs you use most, so they open at SSD speed while the originals stay safe on the hard disks. Nothing on the hard disks is converted, moved or reformatted.".into(),
+            "TCache takes a spare, empty solid-state drive (SSD) and uses it as a fast helper for your slower hard disks. Your files are not stored on the SSD. Instead, the SSD keeps copies of the files and programs you use most, so they open at SSD speed while the originals stay safe on the hard disks. Nothing on the hard disks is converted, moved or reformatted.".into(),
         ))
         .child(g_step(
             "2",

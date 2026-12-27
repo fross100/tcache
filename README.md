@@ -1,4 +1,4 @@
-# TierCache — Rust + GPUI desktop app (formerly Optane Cache)
+# TCache — Rust + GPUI desktop app (formerly Optane Cache)
 
 A native dashboard for the Optane M10 dm-cache volumes on this machine (`podaci` on
 `/mnt/podaci`, `frossbit` on `/mnt/frossbit`). Built with **Rust** and **GPUI 0.3**
@@ -130,7 +130,7 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
   errors) with the previous sample; if any grows, an error toast names the drive and
   the change (e.g. "ST2000DM006-2DM164: pending 8 → 10"), the same line is logged on
   the Activity page, and a desktop notification is sent with `notify-send`
-  (`-a TierCache -u critical`).
+  (`-a TCache -u critical`).
 - **Stop containers & activate**: when Activate fails because Docker containers hold
   the mount, the card shows *"Docker containers are holding this folder."* with a
   **Stop containers & activate…** link → confirmation dialog explaining what is
@@ -212,7 +212,7 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
   both prompts on). Only the GUI reads it; units, fstab and helper are untouched.
 - **First setup wizard** (popup dialog; opens by itself on first run when no volumes
   are configured yet; no sidebar item). Minimal card: brand row
-  ("TierCache" + "Step N of 4"), thin four-segment progress bar, one heading, one
+  ("TCache" + "Step N of 4"), thin four-segment progress bar, one heading, one
   description line, and quiet text actions on the left with a single amber primary on
   the right.
   1. **Welcome** — only the heading "Welcome" and one paragraph on what the app does.
@@ -365,7 +365,7 @@ toast. Data model and JSON live in `src/model.rs`.
 | `~/.local/bin/optane-cache-gui` | the GUI binary (29 MB, release) |
 | `/usr/local/libexec/optane-cache-helper` | root helper binary |
 | `/etc/sudoers.d/90-optane-cache-gui` | NOPASSWD rule for the helper only |
-| `~/.local/share/applications/optane-cache.desktop` | launcher entry ("TierCache") |
+| `~/.local/share/applications/optane-cache.desktop` | launcher entry ("TCache") |
 | `~/.local/share/icons/hicolor/scalable/apps/optane-cache.svg` | app icon |
 | `~/.config/hypr/hyprland.lua` (appended) | `o.window("^optane-cache$", { float = true, center = true, size = { 1220, 850 } })`; backup in `hyprland.lua.bak.optane-cache` |
 
@@ -430,7 +430,7 @@ on this box.
   The UI now says "cache drive"/"SSD" instead of "Optane" in tiles, hints, wizard,
   add-disk dialog and footer. `remove-disk` no longer depends on the Optane model.
 - **VM end-to-end test** (`vm-test.sh`): boots a throwaway Debian 13 cloud VM under
-  QEMU/KVM (image cached in `/tmp/tiercache-vm`) with a spare 4 GiB NVMe "SSD"
+  QEMU/KVM (image cached in `/tmp/tcache-vm`) with a spare 4 GiB NVMe "SSD"
   (`-device nvme`, model "QEMU NVMe Ctrl", not an Optane) and a 1 GiB HDD, then runs
   the real helper inside it: first setup (partition, units, fstab, registry, mount
   through dm-cache), write/read a file, deactivate, activate, reboot, verify the

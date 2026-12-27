@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=TierCache
+Name=TCache
 GenericName=SSD cache manager
 Comment=Write-back cache for hard disks using a spare SSD or NVMe drive
 Exec=__EXEC__

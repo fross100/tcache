@@ -1,4 +1,4 @@
-//! Root-side helper for the TierCache GUI.
+//! Root-side helper for the TCache GUI.
 //!
 //! Installed as /usr/local/libexec/optane-cache-helper with a NOPASSWD sudoers entry for
 //! the desktop user, so the GUI can read dm-cache statistics and switch cache modes
@@ -1122,7 +1122,7 @@ fn write_unit_file(spec: &VolSpec, origin_sectors: u64, meta_partuuid: &str) -> 
     let du = dev_unit(&spec.data_partuuid);
     let ou = dev_unit(&spec.origin_partuuid);
     let text = format!(
-        "[Unit]\nDescription=Optane dm-cache writeback for {} (added from the TierCache app)\nDefaultDependencies=no\nRequires={mu} {du} {ou}\nAfter={mu} {du} {ou}\nBefore=local-fs-pre.target umount.target\nConflicts=umount.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=/usr/bin/modprobe -a dm_cache dm_cache_smq\nExecStart=/usr/bin/dmsetup create {dm} --table \"0 {sectors} cache /dev/disk/by-partuuid/{meta} /dev/disk/by-partuuid/{data} /dev/disk/by-partuuid/{origin} 128 2 writeback metadata2 smq 0\"\n\n[Install]\nWantedBy=local-fs.target\n",
+        "[Unit]\nDescription=Optane dm-cache writeback for {} (added from the TCache app)\nDefaultDependencies=no\nRequires={mu} {du} {ou}\nAfter={mu} {du} {ou}\nBefore=local-fs-pre.target umount.target\nConflicts=umount.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=/usr/bin/modprobe -a dm_cache dm_cache_smq\nExecStart=/usr/bin/dmsetup create {dm} --table \"0 {sectors} cache /dev/disk/by-partuuid/{meta} /dev/disk/by-partuuid/{data} /dev/disk/by-partuuid/{origin} 128 2 writeback metadata2 smq 0\"\n\n[Install]\nWantedBy=local-fs.target\n",
         spec.mount,
         dm = spec.dm_name,
         sectors = origin_sectors,

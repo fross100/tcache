@@ -7,11 +7,11 @@
 #
 # Needs: qemu-base (qemu-system-x86_64, qemu-img), mtools, mkfs.vfat (dosfstools),
 #        curl, KVM (/dev/kvm). Run from the project folder:  ./vm-test.sh
-# Env: VM_DIR (default /tmp/tiercache-vm), HELPER_BIN, TIMEOUT (seconds, default 420).
+# Env: VM_DIR (default /tmp/tcache-vm), HELPER_BIN, TIMEOUT (seconds, default 420).
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VM_DIR=${VM_DIR:-/tmp/tiercache-vm}
+VM_DIR=${VM_DIR:-/tmp/tcache-vm}
 HELPER_BIN=${HELPER_BIN:-/tmp/opencode/target-optane/release/optane-cache-helper}
 TIMEOUT=${TIMEOUT:-420}
 IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
@@ -104,7 +104,7 @@ findmnt /mnt/vmdata -o SOURCE,TARGET >> "$LOG" 2>&1
 say "--- stage1 done, scheduling stage2 on boot"
 cat > /etc/systemd/system/vm-stage2.service <<'EOF'
 [Unit]
-Description=TierCache VM test stage 2
+Description=TCache VM test stage 2
 After=multi-user.target local-fs.target
 Wants=local-fs.target
 [Service]
@@ -155,8 +155,8 @@ EOS1
 chmod +x "$WORK/stage1.sh"
 
 cat > "$WORK/meta-data" <<EOF
-instance-id: tiercache-vm-$(date +%s)
-local-hostname: tiercache-vm
+instance-id: tcache-vm-$(date +%s)
+local-hostname: tcache-vm
 EOF
 
 {
