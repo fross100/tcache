@@ -138,6 +138,16 @@ pub struct DiskInfo {
     /// "nvme" | "sata" | "usb" | ""
     pub transport: String,
     pub temperature_c: Option<i64>,
+    /// Raw SMART trouble counters (0 when not reported): reallocated (ATA 5), pending
+    /// (ATA 197), uncorrectable (ATA 198), NVMe media errors.
+    #[serde(default)]
+    pub reallocated_sectors: u64,
+    #[serde(default)]
+    pub pending_sectors: u64,
+    #[serde(default)]
+    pub uncorrectable_sectors: u64,
+    #[serde(default)]
+    pub media_errors: u64,
     /// "passed" | "failed" | "unknown"
     pub health: String,
     /// e.g. "SMART passed · 49 °C" is not included; this carries SMART notes only.

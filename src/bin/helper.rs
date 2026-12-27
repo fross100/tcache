@@ -10,6 +10,7 @@
 //!   optane-cache-helper flush <volume>
 //!   optane-cache-helper deactivate <volume>
 //!   optane-cache-helper activate <volume>
+//!   optane-cache-helper stop-blockers-activate <volume>
 //!   optane-cache-helper candidates
 //!   optane-cache-helper disks
 //!   optane-cache-helper add-disk <block-device>
@@ -139,6 +140,7 @@ fn main() {
         Some("flush") => serde_json::to_string(&flush(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("deactivate") => serde_json::to_string(&deactivate(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("activate") => serde_json::to_string(&activate(arg(1).unwrap_or(""))).unwrap_or_default(),
+        Some("stop-blockers-activate") => serde_json::to_string(&stop_blockers_activate(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("candidates") => serde_json::to_string(&collect_choices()).unwrap_or_default(),
         Some("disks") => serde_json::to_string(&collect_disks()).unwrap_or_default(),
         Some("add-disk") => serde_json::to_string(&add_disk(arg(1).unwrap_or(""))).unwrap_or_default(),
@@ -148,7 +150,7 @@ fn main() {
         Some("check") => serde_json::to_string(&collect_check()).unwrap_or_default(),
         Some("smart-test") => serde_json::to_string(&smart_test(arg(1).unwrap_or(""))).unwrap_or_default(),
         _ => {
-            eprintln!("usage: optane-cache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk>");
+            eprintln!("usage: optane-cache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk> | stop-blockers-activate <volume>");
             std::process::exit(2);
         }
     };
@@ -1681,13 +1683,14 @@ fn run_any(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 /// (health, health_detail, temperature_c, power_on_hours) for a whole disk.
-fn smart_health(disk: &str) -> (String, String, Option<i64>, Option<u64>) {
+fn smart_health(disk: &str) -> (String, String, Option<i64>, Option<u64>, [u64; 4]) {
     let Some(out) = run_any(SMARTCTL, &["-j", "-H", "-A", "-i", &format!("/dev/{disk}")]) else {
-        return ("unknown".to_string(), "SMART data not available".to_string(), None, None);
+        return ("unknown".to_string(), "SMART data not available".to_string(), None, None, [0; 4]);
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else {
-        return ("unknown".to_string(), "SMART data not available".to_string(), None, None);
+        return ("unknown".to_string(), "SMART data not available".to_string(), None, None, [0; 4]);
     };
+    let mut counters = [0u64; 4]; // reallocated, pending, uncorrectable, media errors
     let passed = v.pointer("/smart_status/passed").and_then(|x| x.as_bool());
     let temperature_c = v.pointer("/temperature/current").and_then(|x| x.as_i64());
     let mut poh = v.get("power_on_hours").and_then(|x| x.as_u64());
@@ -1707,6 +1710,7 @@ fn smart_health(disk: &str) -> (String, String, Option<i64>, Option<u64>) {
             notes.push(format!("{pct}% life used"));
         }
         if let Some(me) = log.get("media_errors").and_then(|x| x.as_u64()) {
+            counters[3] = me;
             if me > 0 {
                 notes.push(format!("{me} media errors"));
             }
@@ -1727,16 +1731,19 @@ fn smart_health(disk: &str) -> (String, String, Option<i64>, Option<u64>) {
             poh = attr(9);
         }
         if let Some(n) = attr(5) {
+            counters[0] = n;
             if n > 0 {
                 notes.push(format!("{n} reallocated sectors"));
             }
         }
         if let Some(n) = attr(197) {
+            counters[1] = n;
             if n > 0 {
                 notes.push(format!("{n} pending sectors"));
             }
         }
         if let Some(n) = attr(198) {
+            counters[2] = n;
             if n > 0 {
                 notes.push(format!("{n} uncorrectable sectors"));
             }
@@ -1745,7 +1752,7 @@ fn smart_health(disk: &str) -> (String, String, Option<i64>, Option<u64>) {
     if !notes.is_empty() {
         headline = format!("{} \u{00b7} {}", headline, notes.join(" \u{00b7} "));
     }
-    (health, headline, temperature_c, poh)
+    (health, headline, temperature_c, poh, counters)
 }
 
 /// Free/total bytes of an unmounted ext2/3/4 filesystem via tune2fs.
@@ -1816,7 +1823,7 @@ fn collect_disks() -> DiskReport {
         } else {
             "data"
         };
-        let (health, health_detail, temperature_c, power_on_hours) = smart_health(&name);
+        let (health, health_detail, temperature_c, power_on_hours, counters) = smart_health(&name);
 
         let mut partitions: Vec<PartInfo> = Vec::new();
         for k in b.get("children").and_then(|x| x.as_array()).into_iter().flatten() {
@@ -1929,6 +1936,10 @@ fn collect_disks() -> DiskReport {
             role: role.to_string(),
             transport,
             temperature_c,
+            reallocated_sectors: counters[0],
+            pending_sectors: counters[1],
+            uncorrectable_sectors: counters[2],
+            media_errors: counters[3],
             health,
             health_detail,
             power_on_hours,
@@ -2279,6 +2290,118 @@ fn smart_test(disk_arg: &str) -> ActionResult {
     }
 }
 
+// ---------------------------------------------------------------- unit dependency check
+
+/// Decode systemd's device escaping for partuuid device units: (valid uuids, malformed tokens).
+/// `dev-disk-by\x2dpartuuid-<uuid>.device` is the only valid form; a missing hyphen after
+/// `partuuid` (e.g. `dev-disk-by\x2dpartuuida8e7...`) never resolves and is reported as bad.
+fn unit_device_deps(unit: &str) -> (Vec<String>, Vec<String>) {
+    let mut good: Vec<String> = Vec::new();
+    let mut bad: Vec<String> = Vec::new();
+    for line in unit.lines() {
+        let line = line.trim();
+        let rest = if let Some(r) = line.strip_prefix("Requires=") {
+            r
+        } else if let Some(r) = line.strip_prefix("After=") {
+            r
+        } else {
+            continue;
+        };
+        for tok in rest.split_whitespace() {
+            if !tok.starts_with("dev-disk-by") {
+                continue;
+            }
+            let unescaped = tok.replace("\\x2d", "-");
+            if let Some(r) = unescaped.strip_prefix("dev-disk-by-partuuid-") {
+                if let Some(uuid) = r.strip_suffix(".device") {
+                    if uuid.len() == 36 && uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+                        let u = uuid.to_string();
+                        if !good.contains(&u) {
+                            good.push(u);
+                        }
+                        continue;
+                    }
+                }
+            }
+            if !bad.contains(&tok.to_string()) {
+                bad.push(tok.to_string());
+            }
+        }
+    }
+    (good, bad)
+}
+
+/// Partuuid paths referenced from ExecStart lines (`/dev/disk/by-partuuid/<uuid>`).
+fn unit_exec_partuuids(unit: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in unit.lines() {
+        if !line.trim_start().starts_with("ExecStart=") {
+            continue;
+        }
+        for tok in line.split_whitespace() {
+            let tok = tok.trim_matches('"');
+            if let Some(u) = tok.strip_prefix("/dev/disk/by-partuuid/") {
+                if u.len() == 36 && u.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && !out.contains(&u.to_string()) {
+                    out.push(u.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Stop Docker containers holding the volume's mount, then run `activate`. Refuses
+/// (without unmounting) if non-Docker processes still hold files under the mount.
+fn stop_blockers_activate(id: &str) -> ActionResult {
+    let fail = |m: String| ActionResult { ok: false, message: m };
+    let all = load_volumes();
+    let Some(spec) = all.iter().find(|v| v.id == id) else {
+        return fail(format!("unknown volume '{id}'"));
+    };
+    let dm_live = run(DMSETUP, &["info", spec.dm_name]).is_ok();
+    let through_cache = mount_info(spec.mount).map(|(s, _)| s == format!("/dev/mapper/{}", spec.dm_name)).unwrap_or(false);
+    if dm_live && through_cache {
+        return ActionResult { ok: true, message: format!("{} is already cached and active.", spec.id) };
+    }
+    let containers = docker_blockers(spec.mount);
+    let mut stopped: Vec<String> = Vec::new();
+    if !containers.is_empty() {
+        let mut args: Vec<&str> = vec!["stop", "-t", "10"];
+        args.extend(containers.iter().map(|s| s.as_str()));
+        match run("/usr/bin/docker", &args) {
+            Ok(_) => stopped = containers.clone(),
+            Err(e) => {
+                return fail(format!(
+                    "could not stop the Docker containers holding {}: {}. Nothing was changed.",
+                    spec.mount,
+                    first_line(&e)
+                ))
+            }
+        }
+    }
+    let (procs, labels) = process_blockers(spec.mount);
+    if procs > 0 {
+        let mut shown = labels.join(", ");
+        if procs > labels.len() {
+            shown.push_str(&format!(" +{} more", procs - labels.len()));
+        }
+        let note = if stopped.is_empty() { String::new() } else { format!(" Stopped Docker containers: {}.", stopped.join(", ")) };
+        return fail(format!(
+            "{} is still in use by {} process{} after stopping Docker containers: {}. Close them and try again.{}",
+            spec.mount,
+            procs,
+            if procs == 1 { "" } else { "es" },
+            shown,
+            note
+        ));
+    }
+    let mut res = activate(id);
+    if res.ok && !stopped.is_empty() {
+        res.message = format!("Stopped Docker containers: {}. {}", stopped.join(", "), res.message);
+    }
+    res
+}
+
 // ---------------------------------------------------------------- health checks
 
 fn fstab_source_for(mount: &str) -> Option<String> {
@@ -2366,6 +2489,24 @@ fn collect_check() -> CheckReport {
             (true, true) => push(&mut items, &format!("{label}: boot service"), "ok", format!("{} exists and is enabled", spec.service)),
             (true, false) => push(&mut items, &format!("{label}: boot service"), "warn", format!("{} is disabled (cache deactivated)", spec.service)),
             (false, _) => push(&mut items, &format!("{label}: boot service"), "fail", format!("{unit_path} is missing")),
+        }
+        if unit_exists {
+            if let Ok(unit_text) = fs::read_to_string(&unit_path) {
+                let (uuids, bad) = unit_device_deps(&unit_text);
+                let exec_uuids = unit_exec_partuuids(&unit_text);
+                let missing: Vec<&str> = uuids.iter().filter(|u| !Path::new(&format!("/dev/disk/by-partuuid/{u}")).exists()).map(|s| s.as_str()).collect();
+                let missing_exec: Vec<&str> = exec_uuids.iter().filter(|u| !Path::new(&format!("/dev/disk/by-partuuid/{u}")).exists()).map(|s| s.as_str()).collect();
+                let item = format!("{label}: boot unit devices");
+                if !bad.is_empty() {
+                    push(&mut items, &item, "fail", format!("Unit lists a device name systemd cannot resolve: {} (missing hyphen after partuuid?)", bad.join(", ")));
+                } else if !missing.is_empty() {
+                    push(&mut items, &item, "fail", format!("Unit waits for missing partition(s): /dev/disk/by-partuuid/{}", missing.join(", ")));
+                } else if !missing_exec.is_empty() {
+                    push(&mut items, &item, "fail", format!("ExecStart points at missing partition(s): /dev/disk/by-partuuid/{}", missing_exec.join(", ")));
+                } else {
+                    push(&mut items, &item, "ok", format!("{} device dependencies and {} ExecStart partition(s) exist", uuids.len(), exec_uuids.len()));
+                }
+            }
         }
         let dm_name = spec.dm_name.to_string();
         match fstab_source_for(spec.mount) {
@@ -2478,6 +2619,23 @@ mod tests {
     fn helper_text_parsers() {
         assert_eq!(first_line("device-mapper: reload ioctl failed: Invalid argument\nmore"), "reload ioctl failed: Invalid argument");
         assert_eq!(slugify("My Disk 1"), "my-disk-1");
+    }
+
+    #[test]
+    fn unit_deps_parse_good_and_flag_missing_hyphen() {
+        let unit = "[Unit]\nRequires=dev-disk-by\\x2dpartuuid-a8e7ea3b-ce80-49e1-b079-9dcd293af8a6.device dev-disk-by\\x2dpartuuida8e7ea3b-ce80-49e1-b079-9dcd293af8a6.device\nAfter=dev-disk-by\\x2dpartuuid-37349d2e-c366-4cda-9d7f-82a4880df6d8.device\n";
+        let (good, bad) = unit_device_deps(unit);
+        assert_eq!(good.len(), 2);
+        assert_eq!(bad.len(), 1);
+        assert!(bad[0].contains("partuuida8e7"));
+    }
+
+    #[test]
+    fn unit_exec_partuuids_are_collected() {
+        let unit = "ExecStart=/usr/bin/dmsetup create x --table \"0 1 cache /dev/disk/by-partuuid/a8e7ea3b-ce80-49e1-b079-9dcd293af8a6 /dev/disk/by-partuuid/37349d2e-c366-4cda-9d7f-82a4880df6d8 /dev/disk/by-partuuid/cc6fc73f-0e92-4e3f-a330-388883b75c50 128 2 writeback\"\n";
+        let out = unit_exec_partuuids(unit);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], "a8e7ea3b-ce80-49e1-b079-9dcd293af8a6");
     }
 
     #[test]

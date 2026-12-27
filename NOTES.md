@@ -222,6 +222,40 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## Quick wins + real value batch (after TierCache rename)
+
+- git repo initialised (`main`, commit "TierCache 0.2.0", tag v0.2.0) before this batch.
+- Helper `unit_device_deps` / `unit_exec_partuuids`: parse Requires=/After= device
+  tokens (`\x2d` unescaped; only `dev-disk-by-partuuid-<36 char uuid>.device` is valid,
+  anything else is reported malformed) and ExecStart `/dev/disk/by-partuuid/...`
+  paths; `collect_check` adds "<vol>: boot unit devices" ok/fail row. Tests cover the
+  good form and the missing-hyphen form that broke podaci at boot.
+- Model `DiskInfo` gained raw counters `reallocated_sectors`, `pending_sectors`,
+  `uncorrectable_sectors`, `media_errors` (serde default 0); `smart_health` returns
+  them as `[u64;4]`. GUI `smart_seen: HashMap<dev,[u64;4]>`; after each `fetch_disks`
+  `note_smart_trends` compares and shows an error toast + Activity log line when any
+  counter increases; pure `smart_diffs` unit tested.
+- Helper `stop-blockers-activate <vol>`: if already active returns ok; collects
+  `docker_blockers`, `docker stop -t 10 <names>`, then re-checks `process_blockers`
+  and refuses naming remaining host processes, else runs `activate` and prefixes the
+  message with the stopped containers. Tested live only for refusal paths (active
+  frossbit, unknown id); the docker-stop success path was not run (would stop the
+  user's containers). GUI: `activate_hint: Vec<Option<String>>` set when activate
+  fails with a message containing "Docker container"; missing card then shows the
+  hint row + "Stop containers & activate…" link (`stop_confirm`), new
+  `render_stop_modal` (confirm clears hint and runs the helper); hint/modal layout
+  verified with a hooked preview that fakes the status and pauses polling.
+- Diagnostics: Health header "Copy diagnostics" button builds pretty JSON (app,
+  version, generated_at, settings, status, check, disks, benchmarks) and writes it
+  with `cx.write_to_clipboard(ClipboardItem::new_string(..))`, toast with KiB size.
+  Not clipboard-verified (headless), code compiled.
+- Guide refresh: Activate & deactivate gained step 4 "Removing a disk from the cache";
+  Recovery & tips gained a Health/Activity/SMART self-test bullet. All plain language.
+- Screenshots added: health.png (18 ok / 2 warn), activate_blocked.png (hooked),
+  stop_confirm.png (hooked), smart_alert.png (hooked toast). Tests: helper 10, GUI 6.
+- Not done from the list: VM test of setup/remove-disk success paths (qemu is not
+  installed on this machine).
+
 ## Activity moved to its own page
 
 `Page::Activity` ("activity"), sidebar CACHE row after Disks with ICON_HISTORY

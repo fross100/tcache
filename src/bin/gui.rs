@@ -5,7 +5,7 @@
 //! both caches and renders it; mode switches and flushes go through the same helper.
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, FontWeight, IntoElement, KeyBinding,
+    App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, FontWeight, IntoElement, KeyBinding,
     ParentElement, QuitMode, Render, SharedString, StatefulInteractiveElement, Styled, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, rgba,
     size,
@@ -633,6 +633,14 @@ fn parse_leading_num(s: &str) -> f64 {
     cleaned.parse().unwrap_or(0.0)
 }
 
+fn smart_diffs(prev: [u64; 4], cur: [u64; 4]) -> Vec<String> {
+    const NAMES: [&str; 4] = ["reallocated", "pending", "uncorrectable", "media errors"];
+    (0..4)
+        .filter(|&i| cur[i] > prev[i])
+        .map(|i| format!("{} {} \u{2192} {}", NAMES[i], prev[i], cur[i]))
+        .collect()
+}
+
 fn local_datetime(epoch: u64) -> String {
     let t = epoch as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -828,6 +836,9 @@ struct CacheApp {
     bench_history: Vec<Vec<BenchHistoryEntry>>,
     deactivate_confirm: Option<usize>,
     remove_confirm: Option<usize>,
+    stop_confirm: Option<usize>,
+    activate_hint: Vec<Option<String>>,
+    smart_seen: std::collections::HashMap<String, [u64; 4]>,
     page: Page,
     sidebar_collapsed: bool,
     disks: Option<DiskReport>,
@@ -898,6 +909,9 @@ impl CacheApp {
             bench_history: (0..volume_count).map(|_| Vec::new()).collect(),
             deactivate_confirm: None,
             remove_confirm: None,
+            stop_confirm: None,
+            activate_hint: (0..volume_count).map(|_| None).collect(),
+            smart_seen: std::collections::HashMap::new(),
             page: start_page,
             sidebar_collapsed: start_compact,
             disks: None,
@@ -932,6 +946,7 @@ impl CacheApp {
                     self.prev.push(None);
                     self.busy.push(None);
                     self.busy_dirty_start.push(None);
+                    self.activate_hint.push(None);
                     self.bench_history.push(Vec::new());
                 }
                 for (i, vol) in status.volumes.iter().enumerate().take(self.history.len()) {
@@ -1557,6 +1572,7 @@ impl CacheApp {
         self.confirm_writeback = None;
         self.deactivate_confirm = None;
         self.remove_confirm = None;
+        self.stop_confirm = None;
         self.bench = None;
         self.wizard = None;
         let key = page_key(page);
@@ -1694,6 +1710,65 @@ impl CacheApp {
         .detach();
     }
 
+    fn note_smart_trends(&mut self, report: &DiskReport, cx: &mut Context<Self>) {
+        let mut alerts: Vec<String> = Vec::new();
+        for d in &report.disks {
+            let cur = [d.reallocated_sectors, d.pending_sectors, d.uncorrectable_sectors, d.media_errors];
+            if let Some(prev) = self.smart_seen.get(&d.dev) {
+                let diffs = smart_diffs(*prev, cur);
+                if !diffs.is_empty() {
+                    alerts.push(format!("{}: {}", d.model, diffs.join(", ")));
+                }
+            }
+            self.smart_seen.insert(d.dev.clone(), cur);
+        }
+        if !alerts.is_empty() {
+            self.show_toast(
+                format!("Disk health got worse \u{2014} {}. Back up important files and open Health.", alerts.join("; ")),
+                ToastKind::Err,
+                cx,
+            );
+        }
+    }
+
+    fn diagnostics_json(&self) -> (String, usize) {
+        let bundle = serde_json::json!({
+            "app": "TierCache",
+            "version": APP_VERSION,
+            "generated_at": local_datetime(now_epoch()),
+            "settings": self.settings,
+            "status": self.status,
+            "check": self.check,
+            "disks": self.disks,
+            "benchmarks": self.bench_records,
+        });
+        let text = serde_json::to_string_pretty(&bundle).unwrap_or_else(|_| "{}".to_string());
+        let len = text.len();
+        (text, len)
+    }
+
+    fn confirm_stop_activate(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.stop_confirm = None;
+        let Some(vol) = self.status.as_ref().and_then(|s| s.volumes.get(idx)) else { return };
+        let vol_id = vol.id.clone();
+        self.busy[idx] = Some(SharedString::from("Stopping containers & activating the cache\u{2026}"));
+        self.activate_hint[idx] = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { run_action(&["stop-blockers-activate", &vol_id]) }).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy[idx] = None;
+                let hint = if !res.ok && res.message.contains("Docker container") { Some(res.message.clone()) } else { None };
+                app.activate_hint[idx] = hint;
+                let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
+                app.show_toast(res.message, kind, cx);
+                app.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn close_overlay(&mut self, cx: &mut Context<Self>) {
         if self.wizard.as_ref().is_some_and(|w| w.busy) || self.add_disk.as_ref().is_some_and(|a| a.busy) || self.bench.as_ref().is_some_and(|b| b.run.is_some() && false) {
             return;
@@ -1701,12 +1776,13 @@ impl CacheApp {
         if self.bench.as_ref().is_some_and(|b| b.run.is_some()) {
             self.bench_cancel.store(true, Ordering::Relaxed);
         }
-        let had = self.wizard.is_some() || self.add_disk.is_some() || self.confirm_writeback.is_some() || self.deactivate_confirm.is_some() || self.remove_confirm.is_some() || self.bench.is_some();
+        let had = self.wizard.is_some() || self.add_disk.is_some() || self.confirm_writeback.is_some() || self.deactivate_confirm.is_some() || self.remove_confirm.is_some() || self.stop_confirm.is_some() || self.bench.is_some();
         self.wizard = None;
         self.add_disk = None;
         self.confirm_writeback = None;
         self.deactivate_confirm = None;
         self.remove_confirm = None;
+        self.stop_confirm = None;
         self.bench = None;
         if had {
             cx.notify();
@@ -1739,8 +1815,10 @@ impl CacheApp {
                 app.disks_loading = false;
                 match res {
                     Ok(r) => {
+                        let report = r.clone();
                         app.disks = Some(r);
                         app.disks_error = None;
+                        app.note_smart_trends(&report, cx);
                     }
                     Err(e) => app.disks_error = Some(e),
                 }
@@ -1801,6 +1879,8 @@ impl CacheApp {
             let res = cx.background_executor().spawn(async move { run_action(&["activate", &vol_id]) }).await;
             let _ = this.update(cx, |app, cx| {
                 app.busy[idx] = None;
+                let hint = if !res.ok && res.message.contains("Docker container") { Some(res.message.clone()) } else { None };
+                app.activate_hint[idx] = hint;
                 let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
                 app.show_toast(res.message, kind, cx);
                 app.refresh(cx);
@@ -2704,6 +2784,38 @@ impl CacheApp {
                     .child(activate_button)
                     .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(rgb(pal().text_3)).child(caption)),
             )
+            .when(!is_busy && self.activate_hint.get(idx).and_then(|h| h.as_ref()).is_some(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .text_color(rgb(pal().text_2))
+                                .child("Docker containers are holding this folder."),
+                        )
+                        .child(
+                            div()
+                                .id(("stop-blockers-button", idx))
+                                .flex_none()
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(pal().accent))
+                                .hover(|st| st.text_color(rgb(pal().accent_soft)))
+                                .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                                    this.stop_confirm = Some(idx);
+                                    cx.notify();
+                                }))
+                                .child("Stop containers & activate\u{2026}"),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -3740,6 +3852,130 @@ impl CacheApp {
         col.into_any_element()
     }
 
+    fn render_stop_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(idx) = self.stop_confirm else {
+            return div().into_any_element();
+        };
+        let Some(vol) = self.status.as_ref().and_then(|s| s.volumes.get(idx)) else {
+            return div().into_any_element();
+        };
+        let busy = self.busy.get(idx).and_then(|b| b.as_ref()).is_some();
+        let bullet = |t: String| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(div().flex_none().mt(px(7.)).size(px(5.)).rounded(px(2.)).bg(rgb(pal().text_3)))
+                .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).line_height(px(20.)).text_color(rgb(pal().text_2)).child(t))
+        };
+        let dialog = div()
+            .w(px(540.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .rounded(px(20.))
+            .bg(rgb(pal().surface))
+            .border_1()
+            .border_color(rgb(pal().border))
+            .shadow_lg()
+            .p(px(24.))
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(36.))
+                                    .rounded(px(10.))
+                                    .bg(rgb(pal().accent_tint))
+                                    .border_1()
+                                    .border_color(rgb(pal().accent_border))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(ICON_ZAP, 18., pal().accent)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(pal().text))
+                                            .child(format!("Stop containers and activate {}?", vol.id)),
+                                    )
+                                    .child(div().font_family(MONO).text_size(px(13.)).text_color(rgb(pal().text_3)).child(vol.mount.clone())),
+                            ),
+                    )
+                    .child(close_x_button(
+                        "stop-x",
+                        cx.listener(|this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                            if this.busy.iter().all(|b| b.is_none()) {
+                                this.stop_confirm = None;
+                                cx.notify();
+                            }
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(bullet(format!("Docker containers with mounts under {} are stopped with docker stop.", vol.mount)))
+                    .child(bullet(format!("The cache for {} is then switched back on and {} is mounted through it again.", vol.id, vol.mount)))
+                    .child(bullet("Stopped containers are not restarted automatically \u{2014} start them again afterwards.".to_string())),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(rgb(pal().accent_text))
+                    .child("Other programs using files in this folder are not stopped: if there are any, the activation stops and names them."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(secondary_button(
+                        "stop-cancel",
+                        "Cancel",
+                        None,
+                        None,
+                        cx.listener(|this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                            if this.busy.iter().all(|b| b.is_none()) {
+                                this.stop_confirm = None;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(primary_button_enabled(
+                        "stop-confirm",
+                        "Stop & activate",
+                        None,
+                        !busy,
+                        cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                            this.confirm_stop_activate(idx, cx);
+                        }),
+                    )),
+            );
+        overlay(dialog).into_any_element()
+    }
+
     fn render_remove_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(idx) = self.remove_confirm else {
             return div().into_any_element();
@@ -3978,7 +4214,25 @@ impl CacheApp {
                     .when(self.check_loading, |d| d.child(div().text_size(px(13.)).text_color(rgb(pal().text_3)).child("checking\u{2026}")))
                     .when(self.check_error.is_some(), |d| d.child(div().text_size(px(12.)).text_color(rgb(pal().text_3)).child("last refresh failed")))
                     .child(div().flex_1())
-                    .child(div().text_size(px(12.)).text_color(rgb(pal().text_3)).child("Re-checked every 30 s and on Refresh (R)")),
+                    .child(div().text_size(px(12.)).text_color(rgb(pal().text_3)).child("Re-checked every 30 s and on Refresh (R)"))
+                    .child(secondary_button_small(
+                        ("health-copy", 0),
+                        "Copy diagnostics",
+                        None,
+                        true,
+                        cx.listener(|this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                            let (text, len) = this.diagnostics_json();
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            this.show_toast(
+                                format!(
+                                    "Diagnostics copied to clipboard ({} KiB of JSON: version, settings, status, checks, disks, saved benchmarks).",
+                                    (len + 1023) / 1024
+                                ),
+                                ToastKind::Ok,
+                                cx,
+                            );
+                        }),
+                    )),
             )
             .child(
                 div()
@@ -5804,6 +6058,7 @@ impl Render for CacheApp {
             .child(self.render_confirm_modal(cx))
             .child(self.render_add_disk_modal(cx))
             .child(self.render_remove_modal(cx))
+            .child(self.render_stop_modal(cx))
             .child(self.render_setup_wizard(cx))
     }
 }
@@ -6445,6 +6700,11 @@ fn guide_control() -> gpui::AnyElement {
             "Adding another disk",
             "The Add disk button at the top right of the Dashboard lists the drives connected to the computer. Disks that are already cached and system disks are marked and cannot be picked. A new disk needs a little bookkeeping space plus at least 1 GiB of cache space on the SSD; if there is not enough room, the app tells you and changes nothing.".into(),
         ))
+        .child(g_step(
+            "4",
+            "Removing a disk from the cache",
+            "A disk that is deactivated or not running shows a Remove from cache option on its card. Removing frees the SSD space reserved for that disk and turns it back into a normal hard disk; the files on it are never touched. You can add it again later with Add disk.".into(),
+        ))
         .child(g_text("If a folder is in use \u{2014} for example a program is running from it, or it is open in a file manager \u{2014} switching stops with a message and nothing changes. Deactivating always saves pending writes first, so nothing is lost.".into()))
         .into_any_element()
 }
@@ -6465,6 +6725,7 @@ fn guide_recovery() -> gpui::AnyElement {
         .child(g_bullet("Switching the mode or flushing makes the cache start learning which files are used most all over again.".into()))
         .child(g_bullet("Flushing or deactivating waits up to five minutes for pending writes. If it cannot finish in time, it stops with a message and leaves the cache on.".into()))
         .child(g_bullet("Benchmark writes a temporary 512 MiB test file through the cache. With write-back on it mostly measures the speed of the SSD, not the bare hard disk.".into()))
+        .child(g_bullet("The Health page checks the cache setup and every drive's SMART health, and can start a drive's own long self-test (it takes hours; the drive stays usable). The Activity page lists what the app did this session.".into()))
         .child(g_bullet("Keyboard: R refreshes, Ctrl+B collapses or expands the sidebar, Ctrl+1 to Ctrl+8 switch pages and Esc closes an open dialog.".into()))
         .into_any_element()
 }
@@ -6777,6 +7038,17 @@ mod tests {
         assert_eq!(parse_portal_scheme("(<<uint32 1>>,)\n"), Some(true));
         assert_eq!(parse_portal_scheme("(<<uint32 2>>,)\n"), Some(false));
         assert_eq!(parse_portal_scheme("(<<uint32 0>>,)\n"), None);
+    }
+
+    #[test]
+    fn smart_diffs_reports_only_increases() {
+        assert!(smart_diffs([8, 8, 8, 0], [8, 8, 8, 0]).is_empty());
+        assert!(smart_diffs([8, 8, 8, 0], [7, 8, 8, 0]).is_empty());
+        let d = smart_diffs([8, 8, 8, 0], [9, 10, 8, 2]);
+        assert_eq!(d.len(), 3);
+        assert!(d[0].starts_with("reallocated 8 \u{2192} 9"));
+        assert!(d[1].starts_with("pending 8 \u{2192} 10"));
+        assert!(d[2].starts_with("media errors 0 \u{2192} 2"));
     }
 
     #[test]

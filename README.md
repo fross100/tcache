@@ -17,6 +17,9 @@ accent usage).
 More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
 [activity page](screenshots/activity.png),
 [health checks page](screenshots/health.png),
+[activate blocked by containers](screenshots/activate_blocked.png),
+[stop containers confirmation](screenshots/stop_confirm.png),
+[SMART getting worse alert](screenshots/smart_alert.png),
 [remove-disk confirmation](screenshots/remove_confirm.png),
 [light theme](screenshots/theme_light.png),
 [dark theme with teal accent](screenshots/theme_dark_teal.png),
@@ -111,8 +114,27 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
   self-test log have no test row. — helper + sudoers + automounter
   rule installed, cache drive + free space, SMART per drive, and per volume: Optane
   slices found, boot unit exists & enabled, fstab points at the right device
-  (mapped vs raw), mount state (active / deactivated / not running). Summary line
-  ("14 ok · 2 warnings · 0 failed"); re-checked every 30 s while open and on Refresh.
+  (mapped vs raw), mount state (active / deactivated / not running), and a
+  **boot unit devices** check: every `Requires=`/`After=` partuuid device name in the
+  unit must be well-formed (`dev-disk-by\x2dpartuuid-<uuid>.device`) and exist, and
+  every `/dev/disk/by-partuuid/...` path in `ExecStart` must exist (catches the broken
+  dependency that kept a volume from coming up after boot). Summary line
+  ("18 ok · 2 warnings · 0 failed" on this machine); re-checked every 30 s while open
+  and on Refresh. **Copy diagnostics** button copies a JSON bundle (version,
+  timestamp, settings, status, check, disks, benchmarks) to the clipboard.
+  See `screenshots/health.png`, `stop_confirm.png`, `activate_blocked.png`.
+- **Disk health got worse alert**: every background `disks` refresh compares the raw
+  SMART trouble counters (reallocated, pending, uncorrectable sectors, NVMe media
+  errors) with the previous sample; if any grows, an error toast names the drive and
+  the change (e.g. "ST2000DM006-2DM164: pending 8 → 10") and the same line is logged
+  on the Activity page.
+- **Stop containers & activate**: when Activate fails because Docker containers hold
+  the mount, the card shows *"Docker containers are holding this folder."* with a
+  **Stop containers & activate…** link → confirmation dialog explaining what is
+  stopped (containers are not restarted automatically) → helper
+  `stop-blockers-activate <vol>` stops exactly those containers with `docker stop`,
+  refuses (naming them) if host processes still hold files in the folder, then runs
+  the normal activate. See `screenshots/activate_blocked.png`, `stop_confirm.png`.
 - **Remove a disk from the cache** (inactive/deactivated volume card → *Remove from
   cache…*): confirmation dialog explains what is deleted (Optane metadata + cache
   data partitions, boot unit, registry entry) and what stays (the filesystem and all
@@ -269,9 +291,10 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
   non-technical users that never mentions this machine's hardware model, disk names,
   volume names or command lines. *First setup* (what the SSD cache does, one cache
   area per disk, folders stay in place, startup order, the app and its helper),
-  *Activate & deactivate* (what the two buttons do, adding another disk, files in
-  use), *Recovery & tips* (missing folder after startup, SSD failure, write-back vs
-  write-through, flushing, benchmark). Technical details stay in NOTES.md / README.md.
+  *Activate & deactivate* (what the two buttons do, adding another disk, removing a
+  disk, files in use), *Recovery & tips* (missing folder after startup, SSD failure,
+  write-back vs write-through, flushing, benchmark, the Health/SMART self-test page
+  and Activity page, keyboard shortcuts). Technical details stay in NOTES.md / README.md.
 - **Benchmark** (sidebar → *Benchmark* for the first cached volume, or the button on
   each active volume card) opens a modal that runs three
   single-threaded O_DIRECT passes (queue depth 1) on a temporary 512 MiB file at the
@@ -388,10 +411,11 @@ on this box.
   (`~/.local/share/icons/hicolor/scalable/apps/optane-cache.svg`); overridable dirs
   and `SKIP_HELPER=1` for packaging/tests. Version 0.2.0, shown in Settings →
   Stored settings; `optane-cache-gui --version` prints it.
-- Tests: `cargo test --bin optane-cache-helper` (8 tests: size allocation/parsing,
-  dm status parsing, mount blocker text) and `cargo test --bin optane-cache-gui`
-  (5 tests: page keys, desktop preference parsers, palettes, old settings defaults,
-  bench numbers/records).
+- Tests: `cargo test --bin optane-cache-helper` (10 tests: size allocation/parsing,
+  dm status parsing, mount blocker text, unit dependency parsing incl. the malformed
+  missing-hyphen form, ExecStart partuuids) and `cargo test --bin optane-cache-gui`
+  (6 tests: page keys, desktop preference parsers, palettes, old settings defaults,
+  bench numbers/records, SMART trend diffs).
 - First-setup wizard: `setup-candidates` live returns `nvme1n1` as *in use* (podaci,
   frossbit) and `nvme0n1` as *system disk*, with no targets; `setup` error paths
   verified: in-use cache disk, system disk, non-SSD (`sda`), empty target list. The
