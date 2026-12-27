@@ -501,6 +501,9 @@ struct Settings {
     window_w: u32,
     #[serde(default = "default_window_h")]
     window_h: u32,
+    /// Custom key bindings: action key -> keystroke (missing = default).
+    #[serde(default)]
+    shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 fn default_last_page() -> String {
@@ -526,6 +529,7 @@ impl Default for Settings {
             last_page: default_last_page(),
             window_w: default_window_w(),
             window_h: default_window_h(),
+            shortcuts: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -647,6 +651,114 @@ fn smart_diffs(prev: [u64; 4], cur: [u64; 4]) -> Vec<String> {
         .filter(|&i| cur[i] > prev[i])
         .map(|i| format!("{} {} \u{2192} {}", NAMES[i], prev[i], cur[i]))
         .collect()
+}
+
+struct ShortcutDef {
+    key: &'static str,
+    label: &'static str,
+    default: &'static str,
+}
+
+const SHORTCUTS: [ShortcutDef; 11] = [
+    ShortcutDef { key: "refresh", label: "Refresh the current page", default: "r" },
+    ShortcutDef { key: "toggle_sidebar", label: "Collapse or expand the sidebar", default: "ctrl-b" },
+    ShortcutDef { key: "go_dashboard", label: "Go to Dashboard", default: "ctrl-1" },
+    ShortcutDef { key: "go_disks", label: "Go to Disks", default: "ctrl-2" },
+    ShortcutDef { key: "go_activity", label: "Go to Activity", default: "ctrl-3" },
+    ShortcutDef { key: "go_guide_setup", label: "Go to First setup (guide)", default: "ctrl-4" },
+    ShortcutDef { key: "go_guide_control", label: "Go to Activate & deactivate (guide)", default: "ctrl-5" },
+    ShortcutDef { key: "go_guide_recovery", label: "Go to Recovery & tips", default: "ctrl-6" },
+    ShortcutDef { key: "go_health", label: "Go to Health", default: "ctrl-7" },
+    ShortcutDef { key: "go_settings", label: "Go to Settings", default: "ctrl-8" },
+    ShortcutDef { key: "close_overlay", label: "Close the open dialog", default: "escape" },
+];
+
+fn shortcut_default(key: &str) -> &'static str {
+    SHORTCUTS.iter().find(|d| d.key == key).map(|d| d.default).unwrap_or("")
+}
+
+fn pretty_shortcut(stroke: &str) -> String {
+    let parts: Vec<&str> = stroke.split('-').collect();
+    let mut out: Vec<String> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        let s = if last {
+            match *part {
+                "escape" => "Esc".to_string(),
+                "space" => "Space".to_string(),
+                "return" | "enter" => "Enter".to_string(),
+                "tab" => "Tab".to_string(),
+                "backspace" => "Backspace".to_string(),
+                "delete" => "Delete".to_string(),
+                "up" | "down" | "left" | "right" => {
+                    let mut c = part.chars();
+                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+                }
+                other => other.to_uppercase(),
+            }
+        } else {
+            match *part {
+                "ctrl" | "control" => "Ctrl".to_string(),
+                "shift" => "Shift".to_string(),
+                "alt" | "option" => "Alt".to_string(),
+                "super" | "meta" | "cmd" | "platform" => "Super".to_string(),
+                other => other.to_string(),
+            }
+        };
+        out.push(s);
+    }
+    out.join("+")
+}
+
+fn shortcut_action(key: &'static str) -> Box<dyn gpui::Action> {
+    match key {
+        "refresh" => Box::new(Refresh),
+        "toggle_sidebar" => Box::new(ToggleSidebar),
+        "go_dashboard" => Box::new(GoDashboard),
+        "go_disks" => Box::new(GoDisks),
+        "go_activity" => Box::new(GoActivity),
+        "go_guide_setup" => Box::new(GoGuideSetup),
+        "go_guide_control" => Box::new(GoGuideControl),
+        "go_guide_recovery" => Box::new(GoGuideRecovery),
+        "go_health" => Box::new(GoHealth),
+        "go_settings" => Box::new(GoSettings),
+        _ => Box::new(CloseOverlay),
+    }
+}
+
+fn shortcut_bindings(cx: &App, shortcuts: &std::collections::BTreeMap<String, String>) -> Vec<KeyBinding> {
+    let mut out: Vec<KeyBinding> = Vec::new();
+    let mut push = |stroke: &str, action: Box<dyn gpui::Action>, fallback: Option<&str>| {
+        let mut b = KeyBinding::load(stroke, action, None, false, None, cx);
+        if b.is_err() {
+            if let Some(fb) = fallback {
+                let def = SHORTCUTS.iter().find(|d| d.default == fb).map(|d| d.key).unwrap_or("refresh");
+                b = KeyBinding::load(fb, shortcut_action(def), None, false, None, cx);
+            }
+        }
+        if let Ok(b) = b {
+            out.push(b);
+        }
+    };
+    push("tab", Box::new(FocusNext), None);
+    push("shift-tab", Box::new(FocusPrev), None);
+    for def in SHORTCUTS {
+        let stroke = shortcuts.get(def.key).map(|s| s.as_str()).unwrap_or(def.default);
+        // invalid saved stroke falls back to the default (the default is always parseable)
+        let mut b = KeyBinding::load(stroke, shortcut_action(def.key), None, false, None, cx);
+        if b.is_err() {
+            b = KeyBinding::load(def.default, shortcut_action(def.key), None, false, None, cx);
+        }
+        if let Ok(b) = b {
+            out.push(b);
+        }
+    }
+    out
+}
+
+fn apply_shortcut_bindings(cx: &mut App, shortcuts: &std::collections::BTreeMap<String, String>) {
+    cx.clear_key_bindings();
+    cx.bind_keys(shortcut_bindings(cx, shortcuts));
 }
 
 fn local_datetime(epoch: u64) -> String {
@@ -848,6 +960,8 @@ struct CacheApp {
     activate_hint: Vec<Option<String>>,
     deactivate_hint: Vec<Option<String>>,
     smart_seen: std::collections::HashMap<String, [u64; 4]>,
+    capture_shortcut: Option<&'static str>,
+    key_interceptor: Option<gpui::Subscription>,
     page: Page,
     sidebar_collapsed: bool,
     disks: Option<DiskReport>,
@@ -923,6 +1037,8 @@ impl CacheApp {
             activate_hint: (0..volume_count).map(|_| None).collect(),
             deactivate_hint: (0..volume_count).map(|_| None).collect(),
             smart_seen: std::collections::HashMap::new(),
+            capture_shortcut: None,
+            key_interceptor: None,
             page: start_page,
             sidebar_collapsed: start_compact,
             disks: None,
@@ -1454,7 +1570,9 @@ impl CacheApp {
         self.system_dark = None;
         self.system_checked = None;
         self.confirm_writeback = None;
+        self.capture_shortcut = None;
         self.after_settings_change(cx);
+        self.rebind_shortcuts(cx);
     }
 
     // ------------------------------------------------------------ add disk
@@ -1792,6 +1910,49 @@ impl CacheApp {
             });
         })
         .detach();
+    }
+
+    fn shortcut_stroke(&self, key: &str) -> String {
+        self.settings.shortcuts.get(key).cloned().unwrap_or_else(|| shortcut_default(key).to_string())
+    }
+
+    fn rebind_shortcuts(&self, cx: &mut Context<Self>) {
+        let shortcuts = self.settings.shortcuts.clone();
+        cx.defer(move |cx| apply_shortcut_bindings(cx, &shortcuts));
+    }
+
+    /// Interceptor: while a shortcut is being recorded, the next key press becomes its
+    /// binding (and wins over any existing action). Returns true when the key was used.
+    fn handle_capture_shortcut(&mut self, stroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(action_key) = self.capture_shortcut else { return false };
+        let lower = stroke.key.to_ascii_lowercase();
+        if matches!(lower.as_str(), "shift" | "control" | "ctrl" | "alt" | "platform" | "function" | "super" | "meta" | "cmd" | "command" | "option") {
+            return true; // wait for the actual key, swallow the modifier event
+        }
+        let new_stroke = stroke.unparse(gpui::OperatingSystem::Linux).to_ascii_lowercase();
+        if new_stroke == "tab" || new_stroke == "shift-tab" {
+            self.show_toast("Tab and Shift+Tab are reserved for moving focus.", ToastKind::Err, cx);
+            self.capture_shortcut = None;
+            cx.notify();
+            return true;
+        }
+        let old = self.shortcut_stroke(action_key);
+        let conflict = SHORTCUTS
+            .iter()
+            .find(|d| d.key != action_key && self.shortcut_stroke(d.key) == new_stroke)
+            .map(|d| d.key);
+        self.settings.shortcuts.insert(action_key.to_string(), new_stroke.clone());
+        if let Some(other) = conflict {
+            // swap so no two actions share a key
+            self.settings.shortcuts.insert(other.to_string(), old);
+        }
+        self.capture_shortcut = None;
+        let _ = save_settings(&self.settings);
+        let label = SHORTCUTS.iter().find(|d| d.key == action_key).map(|d| d.label).unwrap_or("");
+        self.show_toast(format!("Shortcut for \u{201c}{}\u{201d} is now {}.", label, pretty_shortcut(&new_stroke)), ToastKind::Ok, cx);
+        self.rebind_shortcuts(cx);
+        cx.notify();
+        true
     }
 
     fn close_overlay(&mut self, cx: &mut Context<Self>) {
@@ -4603,36 +4764,51 @@ impl CacheApp {
                 .child(format!("Settings could not be saved: {e}"))
         });
 
-        let shortcut_rows: [(&str, &str); 4] = [
-            ("R", "Refresh the current page"),
-            ("Ctrl+B", "Collapse or expand the sidebar"),
-            ("Ctrl+1 \u{2026} Ctrl+8", "Dashboard, Disks, Activity, First setup, Activate & deactivate, Recovery & tips, Health, Settings"),
-            ("Esc", "Close the open dialog"),
-        ];
         let mut shortcuts_body = div().flex().flex_col().gap(px(6.));
-        for (keys, what) in shortcut_rows {
+        for (i, def) in SHORTCUTS.iter().enumerate() {
+            let stroke = self.shortcut_stroke(def.key);
+            let capturing = self.capture_shortcut == Some(def.key);
+            let key_label = if capturing { "Press a key\u{2026}".to_string() } else { pretty_shortcut(&stroke) };
+            let action_key = def.key;
+            let mut key_btn = div()
+                .id(("shortcut-key", i))
+                .flex_none()
+                .min_w(px(118.))
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .font_family(MONO)
+                .text_size(px(12.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(rgb(if capturing { pal().accent_tint } else { pal().inset }))
+                .border_1()
+                .border_color(rgb(if capturing { pal().accent } else { pal().border_soft }))
+                .text_color(rgb(if capturing { pal().accent_text } else { pal().text_2 }))
+                .hover(|st| st.border_color(rgb(pal().accent)))
+                .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                    this.capture_shortcut = if this.capture_shortcut == Some(action_key) { None } else { Some(action_key) };
+                    cx.notify();
+                }))
+                .child(key_label);
+            key_btn = with_focus(key_btn, format!("shortcut-key-{i}"), true);
             shortcuts_body = shortcuts_body.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(MONO)
-                            .text_size(px(12.))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(4.))
-                            .bg(rgb(pal().inset))
-                            .border_1()
-                            .border_color(rgb(pal().border_soft))
-                            .text_color(rgb(pal().text_2))
-                            .child(keys),
-                    )
-                    .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(rgb(pal().text_2)).child(what)),
+                    .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(rgb(pal().text_2)).child(def.label))
+                    .child(key_btn),
             );
         }
+        shortcuts_body = shortcuts_body.child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(rgb(pal().text_3))
+                .child("Click a shortcut and press the new key combination. If another action already uses it, the two swap. Click the shortcut again to cancel. Tab / Shift+Tab are fixed for moving focus; Reset defaults restores all shortcuts."),
+        );
         let divider = || div().h(px(1.)).w_full().bg(rgb(pal().border_soft));
 
         let body = div()
@@ -4666,7 +4842,7 @@ impl CacheApp {
                     .child(divider())
                     .child(settings_section(
                         "Keyboard shortcuts",
-                        "Work without the mouse.",
+                        "Click a shortcut, then press the key combination that should replace it.",
                         shortcuts_body,
                     ))
                     .child(divider())
@@ -6158,6 +6334,7 @@ fn main() {
             let saved = load_settings();
             let bw = saved.window_w.max(1080) as f32;
             let bh = saved.window_h.max(700) as f32;
+            let saved_shortcuts = saved.shortcuts.clone();
             let bounds = Bounds::centered(None, size(px(bw), px(bh)), cx);
             cx.open_window(
                 WindowOptions {
@@ -6168,7 +6345,7 @@ fn main() {
                     is_resizable: true,
                     ..Default::default()
                 },
-                |_window, cx| {
+                move |_window, cx| {
                     let view = cx.new(CacheApp::new);
                     let weak = view.downgrade();
                     let weak_refresh = weak.clone();
@@ -6204,6 +6381,19 @@ fn main() {
                     cx.on_action(move |_: &CloseOverlay, cx: &mut App| {
                         let _ = w_close.update(cx, |this, cx| this.close_overlay(cx));
                     });
+                    let weak_capture = weak.clone();
+                    let interceptor = cx.intercept_keystrokes(move |event, _window, cx| {
+                        let consumed = weak_capture
+                            .update(cx, |this, cx| this.handle_capture_shortcut(&event.keystroke, cx))
+                            .unwrap_or(false);
+                        if consumed {
+                            cx.stop_propagation();
+                        }
+                    });
+                    let _ = view.update(cx, |this, _| {
+                        this.key_interceptor = Some(interceptor);
+                    });
+                    apply_shortcut_bindings(cx, &saved_shortcuts);
                     cx.on_action(move |_: &FocusNext, cx: &mut App| {
                         cx.defer(|cx| {
                             if let Some(w) = cx.active_window() {
@@ -6218,21 +6408,6 @@ fn main() {
                             }
                         });
                     });
-                    cx.bind_keys([
-                        KeyBinding::new("r", Refresh, None),
-                        KeyBinding::new("ctrl-b", ToggleSidebar, None),
-                        KeyBinding::new("ctrl-1", GoDashboard, None),
-                        KeyBinding::new("ctrl-2", GoDisks, None),
-                        KeyBinding::new("ctrl-3", GoActivity, None),
-                        KeyBinding::new("ctrl-4", GoGuideSetup, None),
-                        KeyBinding::new("ctrl-5", GoGuideControl, None),
-                        KeyBinding::new("ctrl-6", GoGuideRecovery, None),
-                        KeyBinding::new("ctrl-7", GoHealth, None),
-                        KeyBinding::new("ctrl-8", GoSettings, None),
-                        KeyBinding::new("escape", CloseOverlay, None),
-                        KeyBinding::new("tab", FocusNext, None),
-                        KeyBinding::new("shift-tab", FocusPrev, None),
-                    ]);
                     view
                 },
             )
@@ -6829,7 +7004,7 @@ fn guide_recovery() -> gpui::AnyElement {
         .child(g_bullet("Flushing or deactivating waits up to five minutes for pending writes. If it cannot finish in time, it stops with a message and leaves the cache on.".into()))
         .child(g_bullet("Benchmark writes a temporary 512 MiB test file through the cache. With write-back on it mostly measures the speed of the SSD, not the bare hard disk.".into()))
         .child(g_bullet("The Health page checks the cache setup and every drive's SMART health, and can start a drive's own long self-test (it takes hours; the drive stays usable). The Activity page lists what the app did this session.".into()))
-        .child(g_bullet("Keyboard: R refreshes, Ctrl+B collapses or expands the sidebar, Ctrl+1 to Ctrl+8 switch pages and Esc closes an open dialog.".into()))
+        .child(g_bullet("Keyboard: every shortcut (refresh, sidebar, page switches, closing a dialog) can be changed in Settings \u{2192} Keyboard shortcuts; Tab and Shift+Tab move the focus ring and Enter or Space activates the focused button.".into()))
         .into_any_element()
 }
 
@@ -7017,10 +7192,10 @@ fn init_focus_map(cx: &mut Context<CacheApp>) {
         "stop-confirm", "stop-x", "wiz-even", "wizard-back", "wizard-close", "wizard-primary",
         "wizard-rescan", "sidebar-toggle", "health-copy-0",
     ];
-    const TUPLE_BASES: [&str; 13] = [
+    const TUPLE_BASES: [&str; 14] = [
         "activate-button", "bench-button", "bench-dur", "deactivate-button", "flush-button",
         "health-copy", "mode-wb", "mode-wt", "set-bench", "set-poll", "set-theme", "smart-test",
-        "set-accent",
+        "set-accent", "shortcut-key",
     ];
     FOCUS_MAP.with(|m| {
         let mut m = m.borrow_mut();
@@ -7205,6 +7380,15 @@ mod tests {
         assert_eq!(parse_portal_scheme("(<<uint32 1>>,)\n"), Some(true));
         assert_eq!(parse_portal_scheme("(<<uint32 2>>,)\n"), Some(false));
         assert_eq!(parse_portal_scheme("(<<uint32 0>>,)\n"), None);
+    }
+
+    #[test]
+    fn shortcut_display_and_defaults() {
+        assert_eq!(pretty_shortcut("ctrl-b"), "Ctrl+B");
+        assert_eq!(pretty_shortcut("shift-tab"), "Shift+Tab");
+        assert_eq!(pretty_shortcut("escape"), "Esc");
+        assert_eq!(shortcut_default("toggle_sidebar"), "ctrl-b");
+        assert_eq!(SHORTCUTS.len(), 11);
     }
 
     #[test]

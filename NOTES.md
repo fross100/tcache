@@ -222,6 +222,33 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## Customizable keyboard shortcuts
+
+- Settings.shortcuts: BTreeMap<String,String> (action key -> keystroke string, serde
+  default empty = defaults). SHORTCUTS table (11 entries): refresh r, toggle_sidebar
+  ctrl-b, go_dashboard..go_settings ctrl-1..8, close_overlay escape. Tab/Shift+Tab
+  stay fixed (focus).
+- `shortcut_bindings(cx, shortcuts)` builds KeyBindings via `KeyBinding::load` (runtime
+  string; invalid saved stroke falls back to default), `apply_shortcut_bindings`
+  clears + rebinds; called from main after view creation and from `rebind_shortcuts`
+  via `cx.defer` after capture/reset (so action dispatch uses the new map next tick).
+  Old hardcoded bind_keys in main removed.
+- Capture: `capture_shortcut: Option<&'static str>`; App::intercept_keystrokes
+  registered in main (Subscription kept in CacheApp.key_interceptor) calls
+  `handle_capture_shortcut`; while capturing, modifier-only strokes are swallowed,
+  the next stroke is uppercased/lowercased/unparsed (OperatingSystem::Linux), saved,
+  conflict with another action swaps the two bindings, toast, rebind, returns true ->
+  interceptor stops propagation so the old bound action does not fire. Tab/Shift+Tab
+  are rejected with a toast. Clicking the chip again cancels capture. Reset defaults
+  clears the map and rebinds.
+- Settings UI: 11 rows (label left, key chip right, id ("shortcut-key", i) wrapped
+  with_focus, Enter starts capture); "Press a key…" chip in accent tint; hint line
+  explains swap/cancel/reset. Guide Recovery & tips bullet updated.
+- Verified in headless sway with wtype: Ctrl+8 → Settings, Tab x21 → first shortcut
+  chip, Enter → capture, `f` → settings.json {"refresh":"f"}; Tab x3, Enter, `d` →
+  {"go_disks":"d","refresh":"f"}; pressing `d` opened Disks (last_page disks).
+  Tests 8 GUI + 10 helper pass.
+
 ## Keyboard focus / Tab order
 
 - `FOCUS_MAP` thread-local: `init_focus_map(cx)` in `CacheApp::new` creates one

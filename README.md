@@ -171,8 +171,11 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
   helper-built buttons (pages + dialogs) with an accent focus ring; `Enter` / `Space`
   activates the focused control. Inline custom rows (wizard option cards, add-disk
   disk rows, settings switches/accent swatches, the small inline row links) are still
-  mouse-only. (not while a flash/deactivate or
-  setup action is busy). Listed in Settings → Keyboard shortcuts.
+  mouse-only. **Every shortcut except Tab/Shift+Tab can be changed** in Settings →
+  Keyboard shortcuts: click its key chip, press the new key combination; it is saved
+  in `settings.json` (`shortcuts` map), a conflicting combination swaps the two
+  actions, clicking the chip again cancels, and *Reset defaults* restores everything.
+  See `screenshots/shortcuts_capture.png`.
 - **Benchmark history**: completed runs are appended to
   `~/.config/optane-cache/benchmarks.json` (volume, date/time, mode, pass length,
   seq read MB/s, 4K read IOPS, seq write MB/s; newest 20 per volume). The Benchmark
