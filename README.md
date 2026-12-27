@@ -166,7 +166,12 @@ More states: [compact icon-only sidebar](screenshots/sidebar_compact.png),
   (clamped to the 1080 × 700 minimum, size writes debounced while dragging).
 - **Keyboard shortcuts**: `R` refresh · `Ctrl+B` sidebar compact/expanded ·
   `Ctrl+1…8` Dashboard, Disks, Activity, First setup, Activate & deactivate,
-  Recovery & tips, Health, Settings · `Esc` closes the open dialog (not while a flash/deactivate or
+  Recovery & tips, Health, Settings · `Esc` closes the open dialog · `Tab` /
+  `Shift+Tab` move focus through the sidebar rows, header buttons, mode tabs and all
+  helper-built buttons (pages + dialogs) with an accent focus ring; `Enter` / `Space`
+  activates the focused control. Inline custom rows (wizard option cards, add-disk
+  disk rows, settings switches/accent swatches, the small inline row links) are still
+  mouse-only. (not while a flash/deactivate or
   setup action is busy). Listed in Settings → Keyboard shortcuts.
 - **Benchmark history**: completed runs are appended to
   `~/.config/optane-cache/benchmarks.json` (volume, date/time, mode, pass length,

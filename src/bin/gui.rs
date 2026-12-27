@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-actions!(cache_ui, [Refresh, ToggleSidebar, GoDashboard, GoDisks, GoActivity, GoGuideSetup, GoGuideControl, GoGuideRecovery, GoHealth, GoSettings, CloseOverlay]);
+actions!(cache_ui, [Refresh, ToggleSidebar, GoDashboard, GoDisks, GoActivity, GoGuideSetup, GoGuideControl, GoGuideRecovery, GoHealth, GoSettings, CloseOverlay, FocusNext, FocusPrev]);
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -877,6 +877,7 @@ impl CacheApp {
         let volume_count = 2;
         let settings = load_settings();
         apply_theme(&settings);
+        init_focus_map(cx);
         let start_page = page_from_key(&settings.last_page);
         let start_compact = settings.sidebar_compact;
         let poll_ms = Arc::new(AtomicU64::new(settings.poll_secs * 1000));
@@ -6038,6 +6039,14 @@ impl Render for CacheApp {
         }
         // Sidebar plus the main scroll padding (24 px each side).
         let content_w = (vp.width.as_f32() - sidebar_width(self.sidebar_collapsed) - 48.0).max(0.0);
+        let modal_open = self.wizard.is_some()
+            || self.add_disk.is_some()
+            || self.bench.is_some()
+            || self.confirm_writeback.is_some()
+            || self.deactivate_confirm.is_some()
+            || self.remove_confirm.is_some()
+            || self.stop_confirm.is_some();
+        FOCUS_ALLOWED.with(|c| c.set(!modal_open));
         let body: gpui::AnyElement = match self.page {
             Page::Disks => self.render_disks_page(),
             Page::Activity => self.render_activity_page(),
@@ -6083,7 +6092,7 @@ impl Render for CacheApp {
             }
         };
 
-        div()
+        let root = div()
             .id("app-root")
             .relative()
             .size_full()
@@ -6118,13 +6127,16 @@ impl Render for CacheApp {
                             .child(self.render_footer()),
                     ),
             )
-            .child(self.render_toast(cx))
+            .child(self.render_toast(cx));
+        FOCUS_ALLOWED.with(|c| c.set(true));
+        let root = root
             .child(self.render_benchmark_modal(cx))
             .child(self.render_confirm_modal(cx))
             .child(self.render_add_disk_modal(cx))
             .child(self.render_remove_modal(cx))
             .child(self.render_stop_modal(cx))
-            .child(self.render_setup_wizard(cx))
+            .child(self.render_setup_wizard(cx));
+        root
     }
 }
 
@@ -6192,6 +6204,20 @@ fn main() {
                     cx.on_action(move |_: &CloseOverlay, cx: &mut App| {
                         let _ = w_close.update(cx, |this, cx| this.close_overlay(cx));
                     });
+                    cx.on_action(move |_: &FocusNext, cx: &mut App| {
+                        cx.defer(|cx| {
+                            if let Some(w) = cx.active_window() {
+                                let _ = w.update(cx, |_, window, cx| window.focus_next(cx));
+                            }
+                        });
+                    });
+                    cx.on_action(move |_: &FocusPrev, cx: &mut App| {
+                        cx.defer(|cx| {
+                            if let Some(w) = cx.active_window() {
+                                let _ = w.update(cx, |_, window, cx| window.focus_prev(cx));
+                            }
+                        });
+                    });
                     cx.bind_keys([
                         KeyBinding::new("r", Refresh, None),
                         KeyBinding::new("ctrl-b", ToggleSidebar, None),
@@ -6204,6 +6230,8 @@ fn main() {
                         KeyBinding::new("ctrl-7", GoHealth, None),
                         KeyBinding::new("ctrl-8", GoSettings, None),
                         KeyBinding::new("escape", CloseOverlay, None),
+                        KeyBinding::new("tab", FocusNext, None),
+                        KeyBinding::new("shift-tab", FocusPrev, None),
                     ]);
                     view
                 },
@@ -6430,9 +6458,12 @@ fn mode_tab(
     } else {
         base.text_color(rgb(pal().text_2))
     };
-    base.when(!active && !disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(pal().surface_2)).text_color(rgb(pal().text))))
+    let key = format!("{}-{}", id.0, id.1);
+    let el = base
+        .when(!active && !disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(pal().surface_2)).text_color(rgb(pal().text))))
         .when(disabled, |d| d.opacity(0.5))
-        .when(!active && !disabled, |d| d.on_click(on_click))
+        .when(!active && !disabled, |d| d.on_click(on_click));
+    with_focus(el, key, !disabled)
 }
 
 fn secondary_button(
@@ -6442,7 +6473,7 @@ fn secondary_button(
     icon_data: Option<&'static [u8]>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex()
         .items_center()
@@ -6473,7 +6504,8 @@ fn secondary_button(
                     .text_color(rgb(pal().text_3))
                     .child(hint.unwrap()),
             )
-        })
+        });
+    with_focus(el, id.to_string(), true)
 }
 
 fn primary_button(
@@ -6482,7 +6514,7 @@ fn primary_button(
     icon_data: Option<&'static [u8]>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex()
         .items_center()
@@ -6501,11 +6533,12 @@ fn primary_button(
         .hover(|s| s.bg(rgb(pal().accent_soft)))
         .active(|s| s.bg(rgb(pal().accent_deep)))
         .on_click(on_click)
-        .child(button_content(label, icon_data, 16., pal().accent_fg))
+        .child(button_content(label, icon_data, 16., pal().accent_fg));
+    with_focus(el, id.to_string(), true)
 }
 
 fn danger_button(id: &'static str, label: &'static str, enabled: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex()
         .items_center()
@@ -6526,7 +6559,8 @@ fn danger_button(id: &'static str, label: &'static str, enabled: bool, on_click:
                 .active(|s| s.bg(rgb(rgb_mix(pal().red, 0x000000, 0.12))))
                 .on_click(on_click)
         })
-        .when(!enabled, |d| d.opacity(0.42))
+        .when(!enabled, |d| d.opacity(0.42));
+    with_focus(el, id.to_string(), enabled)
 }
 
 fn secondary_button_small(
@@ -6536,7 +6570,7 @@ fn secondary_button_small(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex()
         .items_center()
@@ -6557,7 +6591,8 @@ fn secondary_button_small(
                 .active(|s| s.bg(rgb(pal().press_bg)))
                 .on_click(on_click)
         })
-        .when(!enabled, |d| d.opacity(0.42))
+        .when(!enabled, |d| d.opacity(0.42));
+    with_focus(el, format!("{}-{}", id.0, id.1), enabled)
 }
 
 fn primary_button_enabled(
@@ -6567,7 +6602,7 @@ fn primary_button_enabled(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex()
         .items_center()
@@ -6589,7 +6624,8 @@ fn primary_button_enabled(
                 .active(|s| s.bg(rgb(pal().accent_deep)))
                 .on_click(on_click)
         })
-        .when(!enabled, |d| d.opacity(0.42))
+        .when(!enabled, |d| d.opacity(0.42));
+    with_focus(el, id.to_string(), enabled)
 }
 
 fn primary_button_small(
@@ -6599,7 +6635,7 @@ fn primary_button_small(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex()
         .items_center()
@@ -6620,7 +6656,8 @@ fn primary_button_small(
                 .active(|s| s.bg(rgb(pal().accent_deep)))
                 .on_click(on_click)
         })
-        .when(!enabled, |d| d.opacity(0.42))
+        .when(!enabled, |d| d.opacity(0.42));
+    with_focus(el, format!("{}-{}", id.0, id.1), enabled)
 }
 
 fn overlay(child: impl IntoElement) -> impl IntoElement {
@@ -6639,7 +6676,7 @@ fn overlay(child: impl IntoElement) -> impl IntoElement {
 }
 
 fn close_x_button(id: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
         .flex_none()
         .size(px(30.))
@@ -6655,7 +6692,8 @@ fn close_x_button(id: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, 
         .cursor_pointer()
         .hover(|s| s.bg(rgb(pal().hover_bg)).text_color(rgb(pal().text)))
         .on_click(on_click)
-        .child("\u{00d7}")
+        .child("\u{00d7}");
+    with_focus(el, id.to_string(), true)
 }
 
 // ---------------------------------------------------------------- guide content
@@ -6866,16 +6904,20 @@ fn toggle_row(
 // ---------------------------------------------------------------- setup wizard widgets
 
 fn quiet_button(id: &'static str, label: &'static str, enabled: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id)
-        .px(px(4.))
+        .px(px(6.))
         .py(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(if enabled { pal().text_2 } else { pal().text_3 }))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.text_color(rgb(pal().text))).on_click(on_click))
         .when(!enabled, |d| d.opacity(0.5))
-        .child(label)
+        .child(label);
+    with_focus(el, id.to_string(), enabled)
 }
 
 fn wiz_note(text: impl Into<SharedString>) -> impl IntoElement {
@@ -6958,6 +7000,57 @@ fn sidebar_width(compact: bool) -> f32 {
     if compact { SIDEBAR_COMPACT_W } else { SIDEBAR_W }
 }
 
+thread_local! {
+    static FOCUS_MAP: std::cell::RefCell<std::collections::HashMap<String, gpui::FocusHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static FOCUS_ALLOWED: std::cell::Cell<bool> = std::cell::Cell::new(true);
+}
+
+/// Create one stable FocusHandle per focusable control id (called once in CacheApp::new).
+fn init_focus_map(cx: &mut Context<CacheApp>) {
+    const STATIC_IDS: [&str; 38] = [
+        "activity", "add-cancel", "add-confirm", "add-disk-button", "add-disk-x", "add-rescan",
+        "bench-again", "bench-cancel", "bench-done-close", "bench-run", "dashboard", "deact-cancel",
+        "deact-confirm", "deact-x", "disk-warning-health", "disk-warning-open", "disks", "error-refresh",
+        "guide-control", "guide-first-setup", "guide-recovery", "health", "refresh-button",
+        "remove-cancel", "remove-confirm", "remove-x", "settings", "settings-reset", "stop-cancel",
+        "stop-confirm", "stop-x", "wiz-even", "wizard-back", "wizard-close", "wizard-primary",
+        "wizard-rescan", "sidebar-toggle", "health-copy-0",
+    ];
+    const TUPLE_BASES: [&str; 13] = [
+        "activate-button", "bench-button", "bench-dur", "deactivate-button", "flush-button",
+        "health-copy", "mode-wb", "mode-wt", "set-bench", "set-poll", "set-theme", "smart-test",
+        "set-accent",
+    ];
+    FOCUS_MAP.with(|m| {
+        let mut m = m.borrow_mut();
+        m.clear();
+        for id in STATIC_IDS {
+            m.insert(id.to_string(), cx.focus_handle());
+        }
+        for base in TUPLE_BASES {
+            for i in 0..=40usize {
+                m.insert(format!("{base}-{i}"), cx.focus_handle());
+            }
+        }
+    });
+}
+
+fn focus_for(key: &str) -> Option<gpui::FocusHandle> {
+    FOCUS_MAP.with(|m| m.borrow().get(key).cloned())
+}
+
+/// Make a helper-built control a Tab stop with an accent focus ring (when enabled
+/// and not blocked by an open dialog).
+fn with_focus(el: gpui::Stateful<gpui::Div>, key: String, enabled: bool) -> gpui::Stateful<gpui::Div> {
+    if !enabled || !FOCUS_ALLOWED.with(|c| c.get()) {
+        return el;
+    }
+    let Some(fh) = focus_for(&key).map(|h| h.tab_stop(true)) else { return el };
+    el.track_focus(&fh)
+        .focus(|s| s.border_1().border_color(rgb(pal().accent)))
+}
+
 struct SidebarTip {
     text: &'static str,
 }
@@ -6992,7 +7085,7 @@ fn sidebar_toggle(compact: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mu
         .cursor_pointer()
         .tooltip(move |_window, cx| cx.new(|_| SidebarTip { text: tip }).into())
         .on_click(on_click);
-    if compact {
+    let base = if compact {
         base.size(px(38.))
             .rounded(px(10.))
             .bg(rgb(pal().accent_tint))
@@ -7001,11 +7094,16 @@ fn sidebar_toggle(compact: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mu
             .hover(|s| s.bg(rgb(pal().accent_tint_hover)))
             .child(icon(icon_data, 18., pal().accent))
     } else {
-        base.size(px(28.))
+        let el = base
+            .size(px(28.))
             .rounded(px(8.))
+            .border_1()
+            .border_color(rgba(0x00000000))
             .hover(|s| s.bg(rgb(pal().surface_2)))
-            .child(icon(icon_data, 17., pal().text_3))
-    }
+            .child(icon(icon_data, 17., pal().text_3));
+        return with_focus(el, "sidebar-toggle".to_string(), true);
+    };
+    with_focus(base, "sidebar-toggle".to_string(), true)
 }
 
 fn sidebar_group(label: &'static str, compact: bool, items: Vec<gpui::AnyElement>) -> impl IntoElement {
@@ -7045,6 +7143,8 @@ fn sidebar_item(
         .items_center()
         .w_full()
         .rounded(px(8.))
+        .border_1()
+        .border_color(rgba(0x00000000))
         .cursor_pointer()
         .on_click(on_click)
         .when(compact, |d| {
@@ -7058,8 +7158,10 @@ fn sidebar_item(
     } else {
         base.text_color(rgb(pal().text_2)).hover(|s| s.bg(rgb(pal().press_bg)).text_color(rgb(pal().text)))
     };
-    base.child(icon(icon_data, 18., if active { pal().accent } else { pal().text_3 }))
-        .when(!compact, |d| d.child(label))
+    let el = base
+        .child(icon(icon_data, 18., if active { pal().accent } else { pal().text_3 }))
+        .when(!compact, |d| d.child(label));
+    with_focus(el, key.to_string(), true)
 }
 
 fn usage_bar(used: u64, total: u64, color: u32) -> impl IntoElement {

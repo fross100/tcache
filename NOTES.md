@@ -222,6 +222,39 @@ row (logo tile + "Optane Cache" / "dm-cache manager"), three groups (`sidebar_gr
   the tile shows `2.99 / 13.04` with "GiB in use" in the sub line (removed unused
   `fmt_gb_number`).
 
+## Keyboard focus / Tab order
+
+- `FOCUS_MAP` thread-local: `init_focus_map(cx)` in `CacheApp::new` creates one
+  FocusHandle per focusable id (38 static ids + 13 tuple bases x indices 0..=40, e.g.
+  "mode-wb-3", "smart-test-12"). `with_focus(el, key, enabled)` is called inside the
+  helper constructors (`sidebar_item`, `sidebar_toggle`, `mode_tab`, `primary_button`,
+  `secondary_button`, `secondary_button_small`, `primary_button_enabled`,
+  `primary_button_small`, `danger_button`, `close_x_button`, `quiet_button`): looks up
+  the handle, clones it with `.tab_stop(true)` (GPUI only honours the handle's own
+  tab_stop, not the element flag, when an explicit tracked handle is used), then
+  `.track_focus(&fh).focus(|s| s.border_1().border_color(accent))`. No call sites had
+  to change. GPUI already synthesizes ClickEvent::Keyboard on Enter/Space for focused
+  click listeners, so keyboard activation came for free.
+- `FOCUS_ALLOWED` thread-local: `render()` sets it false while any dialog/modal is
+  open (wizard, add-disk, benchmark, confirmations, remove/stop dialogs) before
+  building sidebar/header/body, then true before rendering the modal children, so
+  background controls are not tab stops while a dialog is up.
+- Actions `FocusNext` / `FocusPrev` bound to `tab` / `shift-tab`; handlers use
+  `cx.defer(|cx| active_window().update(... window.focus_next/prev(cx)))` — calling
+  window.update directly inside the action handler did not run the closure (re-entrant
+  during key dispatch). `CloseOverlay` on Esc already existed.
+- Verified in headless sway with `wtype -s 120`: Tab 1..4 reaches sidebar rows (accent
+  ring visible on the active row), Enter on "Activity" navigated and persisted
+  `last_page: activity`; Tab x11 focused Refresh with ring; Enter on Add disk opened
+  the modal, Tab focused its X close button with ring. Needs `-s 120` delay for GPUI
+  to receive synthesized keys.
+- Coverage limit: inline custom rows keep their own `.id(...)` and were not wrapped
+  (wizard option cards `wiz-cache`/`wiz-target`, add-disk `disk-row`, settings toggle
+  rows and accent swatches `set-accent`, inline links `remove-disk-button`,
+  `stop-blockers-button`, `stop-deact-button`, write-back confirm cancel/confirm).
+  They are still mouse-only. Tests: 7 GUI + 10 helper pass; clean build installed and
+  running.
+
 ## Generalized cache drive (any SSD/NVMe)
 
 - `find_optane()` now first looks for an Optane model as before, then falls back to
