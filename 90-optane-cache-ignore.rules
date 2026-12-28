@@ -1,4 +1,0 @@
-# Hide the raw dm-cache plumbing from udisks/desktop automounters.
-# /dev/mapper/{podaci,frossbit}-cache stay visible; the raw HDD partitions and
-# Optane cache partitions do not.
-SUBSYSTEM=="block", KERNEL=="sda1|sdb1|nvme1n1p1|nvme1n1p2|nvme1n1p3|nvme1n1p4", ENV{UDISKS_IGNORE}="1"

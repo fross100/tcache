@@ -77,29 +77,6 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-fn default_volumes() -> Vec<VolSpec> {
-    vec![
-        VolSpec {
-            id: "podaci",
-            dm_name: "podaci-cache",
-            mount: "/mnt/podaci",
-            origin_partuuid: "cc6fc73f-0e92-4e3f-a330-388883b75c50",
-            data_partuuid: "37349d2e-c366-4cda-9d7f-82a4880df6d8",
-            service: "dm-cache-podaci.service",
-            fs_type: "ext4",
-        },
-        VolSpec {
-            id: "frossbit",
-            dm_name: "frossbit-cache",
-            mount: "/mnt/frossbit",
-            origin_partuuid: "cf57e6d4-e08a-4604-9e38-76be4811cef3",
-            data_partuuid: "7f61f051-f6d1-40e8-b13c-48982710b8b9",
-            service: "dm-cache-frossbit.service",
-            fs_type: "ext4",
-        },
-    ]
-}
-
 fn save_volumes(vols: &[VolSpec]) -> Result<(), String> {
     fs::create_dir_all(STATE_DIR).map_err(|e| format!("cannot create {STATE_DIR}: {e}"))?;
     let tmp = format!("{VOLUMES_FILE}.tmp");
@@ -127,9 +104,7 @@ fn load_volumes() -> Vec<VolSpec> {
             }
         }
     }
-    let vols = default_volumes();
-    let _ = save_volumes(&vols);
-    vols
+    Vec::new()
 }
 
 fn main() {
@@ -379,7 +354,7 @@ fn fstab_remove_mount(mount: &str) -> Result<(), String> {
 
 /// Turn caching off for a volume: flush dirty blocks, unmount the cached filesystem,
 /// remove the dm device, point /mnt/<vol> at the raw HDD partition and disable the
-/// boot unit. Everything on the Optane (metadata + cached blocks) is left intact, so
+/// boot unit. Everything on the cache drive (metadata + cached blocks) is left intact, so
 /// `activate` brings the cache back warm.
 fn deactivate(id: &str) -> ActionResult {
     let fail = |message: String| ActionResult { ok: false, message };
@@ -451,7 +426,7 @@ fn deactivate(id: &str) -> ActionResult {
         Some((src, _)) if src != format!("/dev/mapper/{}", spec.dm_name) => ActionResult {
             ok: true,
             message: format!(
-                "{}: cache deactivated \u{2014} dirty data is on the HDD, {} is mounted directly from {}, and {} is disabled for boot. The Optane slice is kept, so Activate cache brings it back warm.",
+                "{}: cache deactivated \u{2014} dirty data is on the HDD, {} is mounted directly from {}, and {} is disabled for boot. The cache slice is kept, so Activate cache brings it back warm.",
                 spec.id, spec.mount, raw_dev, spec.service
             ),
         },
@@ -466,7 +441,7 @@ fn deactivate(id: &str) -> ActionResult {
 
 /// Turn caching back on for a volume that was deactivated: unmount the raw mount,
 /// point fstab back at /dev/mapper/<vol>-cache, re-enable the boot unit, build the dm
-/// device (existing metadata/cached blocks on the Optane are reused) and mount it.
+/// device (existing metadata/cached blocks on the cache drive are reused) and mount it.
 fn activate(id: &str) -> ActionResult {
     let fail = |message: String| ActionResult { ok: false, message };
     let all = load_volumes();
@@ -502,7 +477,7 @@ fn activate(id: &str) -> ActionResult {
     let _ = run(SYSTEMCTL, &["enable", spec.service]);
     let _ = run(SYSTEMCTL, &["daemon-reload"]);
 
-    // 3) build the dm device if it is not there (reuses the cache state on the Optane)
+    // 3) build the dm device if it is not there (reuses the cache state on the cache drive)
     if !dm_live {
         let active = run(SYSTEMCTL, &["is-active", spec.service]).map(|s| s.trim() == "active").unwrap_or(false);
         let action = if active { "restart" } else { "start" };
@@ -527,7 +502,7 @@ fn activate(id: &str) -> ActionResult {
         Some((src, _)) if src == format!("/dev/mapper/{}", spec.dm_name) => ActionResult {
             ok: true,
             message: format!(
-                "{}: cache activated \u{2014} {} is mounted through {} again. Cached blocks on the Optane were kept, so it starts warm.",
+                "{}: cache activated \u{2014} {} is mounted through {} again. Cached blocks on the SSD were kept, so it starts warm.",
                 spec.id, spec.mount, spec.dm_name
             ),
         },
@@ -583,7 +558,7 @@ fn collect_status() -> Status {
     let vols = load_volumes();
     Status {
         timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        optane: collect_optane(),
+        optane: collect_cache_info(),
         volumes: vols.iter().map(collect_volume).collect(),
     }
 }
@@ -777,7 +752,7 @@ fn collect_volume(spec: &VolSpec) -> VolumeStatus {
     v
 }
 
-fn collect_optane() -> OptaneInfo {
+fn collect_cache_info() -> OptaneInfo {
     let mut info = OptaneInfo::default();
 
     let Some((ctrl, block, model)) = find_optane() else {
@@ -950,7 +925,7 @@ fn system_disk_devs() -> Vec<String> {
     disks
 }
 
-/// (largest free 1 MiB aligned gap in sectors, gap start sector, total sectors) on the Optane.
+/// (largest free 1 MiB aligned gap in sectors, gap start sector, total sectors) on the cache drive.
 fn optane_free_sectors() -> (u64, u64, u64) {
     let Some((_, disk, _)) = find_optane() else {
         return (0, 0, 0);
@@ -998,7 +973,7 @@ fn optane_free_sectors() -> (u64, u64, u64) {
     (best.0, best.1, total)
 }
 
-/// Everything the GUI's Add Disk dialog needs: Optane free space and all recognised disks.
+/// Everything the GUI's Add Disk dialog needs: free cache space and all recognised disks.
 fn collect_choices() -> DiskChoices {
     let vols = load_volumes();
     let optane_disk = find_optane().map(|(_, d, _)| d).unwrap_or_default();
@@ -1037,7 +1012,7 @@ fn collect_choices() -> DiskChoices {
             if parent == optane_disk || name == optane_disk {
                 continue;
             }
-            // the whole disk that backs the Optane (nvme1) is never a candidate
+            // the whole disk that backs the cache drive is never a candidate
             if find_optane().map(|(_, d, _)| d) == Some(parent.clone()) {
                 continue;
             }
@@ -1122,7 +1097,7 @@ fn write_unit_file(spec: &VolSpec, origin_sectors: u64, meta_partuuid: &str) -> 
     let du = dev_unit(&spec.data_partuuid);
     let ou = dev_unit(&spec.origin_partuuid);
     let text = format!(
-        "[Unit]\nDescription=Optane dm-cache writeback for {} (added from the TCache app)\nDefaultDependencies=no\nRequires={mu} {du} {ou}\nAfter={mu} {du} {ou}\nBefore=local-fs-pre.target umount.target\nConflicts=umount.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=/usr/bin/modprobe -a dm_cache dm_cache_smq\nExecStart=/usr/bin/dmsetup create {dm} --table \"0 {sectors} cache /dev/disk/by-partuuid/{meta} /dev/disk/by-partuuid/{data} /dev/disk/by-partuuid/{origin} 128 2 writeback metadata2 smq 0\"\n\n[Install]\nWantedBy=local-fs.target\n",
+        "[Unit]\nDescription=TCache write-back cache for {} (added from the TCache app)\nDefaultDependencies=no\nRequires={mu} {du} {ou}\nAfter={mu} {du} {ou}\nBefore=local-fs-pre.target umount.target\nConflicts=umount.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=/usr/bin/modprobe -a dm_cache dm_cache_smq\nExecStart=/usr/bin/dmsetup create {dm} --table \"0 {sectors} cache /dev/disk/by-partuuid/{meta} /dev/disk/by-partuuid/{data} /dev/disk/by-partuuid/{origin} 128 2 writeback metadata2 smq 0\"\n\n[Install]\nWantedBy=local-fs.target\n",
         spec.mount,
         dm = spec.dm_name,
         sectors = origin_sectors,
@@ -1135,7 +1110,7 @@ fn write_unit_file(spec: &VolSpec, origin_sectors: u64, meta_partuuid: &str) -> 
     Ok(path)
 }
 
-/// Look up the (node, PARTUUID) of two freshly appended Optane partitions by GPT name.
+/// Look up the (node, PARTUUID) of two freshly appended cache partitions by GPT name.
 fn sfdisk_partition_lookup(optane_dev: &str, meta_name: &str, data_name: &str) -> Option<(String, String, String, String)> {
     let out = run(SFDISK, &["--json", optane_dev]).ok()?;
     let v: serde_json::Value = serde_json::from_str(&out).ok()?;
@@ -1185,8 +1160,8 @@ fn remove_new_partitions(optane_dev: &str, names: &[&str]) {
     let _ = run("/usr/bin/udevadm", &["settle"]);
 }
 
-/// Attach a new disk to the Optane cache: carve a metadata + cache-data slice from the
-/// largest free gap on the Optane, create the systemd unit and fstab entry, register
+/// Attach a new disk to the cache: carve a metadata + cache-data slice from the
+/// largest free gap on the cache drive, create the systemd unit and fstab entry, register
 /// the volume and mount it through the cache. Rolls everything back on failure.
 fn add_disk(dev_arg: &str) -> ActionResult {
     let fail = |message: String| ActionResult { ok: false, message };
@@ -2380,7 +2355,7 @@ fn smart_test(disk_arg: &str) -> ActionResult {
 
 /// Decode systemd's device escaping for partuuid device units: (valid uuids, malformed tokens).
 /// `dev-disk-by\x2dpartuuid-<uuid>.device` is the only valid form; a missing hyphen after
-/// `partuuid` (e.g. `dev-disk-by\x2dpartuuida8e7...`) never resolves and is reported as bad.
+/// `partuuid` (e.g. `dev-disk-by\x2dpartuuid1111...`) never resolves and is reported as bad.
 fn unit_device_deps(unit: &str) -> (Vec<String>, Vec<String>) {
     let mut good: Vec<String> = Vec::new();
     let mut bad: Vec<String> = Vec::new();
@@ -2734,19 +2709,19 @@ mod tests {
 
     #[test]
     fn unit_deps_parse_good_and_flag_missing_hyphen() {
-        let unit = "[Unit]\nRequires=dev-disk-by\\x2dpartuuid-a8e7ea3b-ce80-49e1-b079-9dcd293af8a6.device dev-disk-by\\x2dpartuuida8e7ea3b-ce80-49e1-b079-9dcd293af8a6.device\nAfter=dev-disk-by\\x2dpartuuid-37349d2e-c366-4cda-9d7f-82a4880df6d8.device\n";
+        let unit = "[Unit]\nRequires=dev-disk-by\\x2dpartuuid-11111111-1111-1111-1111-111111111111.device dev-disk-by\\x2dpartuuid11111111-1111-1111-1111-111111111111.device\nAfter=dev-disk-by\\x2dpartuuid-22222222-2222-2222-2222-222222222222.device\n";
         let (good, bad) = unit_device_deps(unit);
         assert_eq!(good.len(), 2);
         assert_eq!(bad.len(), 1);
-        assert!(bad[0].contains("partuuida8e7"));
+        assert!(bad[0].contains("partuuid11111111"));
     }
 
     #[test]
     fn unit_exec_partuuids_are_collected() {
-        let unit = "ExecStart=/usr/bin/dmsetup create x --table \"0 1 cache /dev/disk/by-partuuid/a8e7ea3b-ce80-49e1-b079-9dcd293af8a6 /dev/disk/by-partuuid/37349d2e-c366-4cda-9d7f-82a4880df6d8 /dev/disk/by-partuuid/cc6fc73f-0e92-4e3f-a330-388883b75c50 128 2 writeback\"\n";
+        let unit = "ExecStart=/usr/bin/dmsetup create x --table \"0 1 cache /dev/disk/by-partuuid/11111111-1111-1111-1111-111111111111 /dev/disk/by-partuuid/22222222-2222-2222-2222-222222222222 /dev/disk/by-partuuid/33333333-3333-3333-3333-333333333333 128 2 writeback\"\n";
         let out = unit_exec_partuuids(unit);
         assert_eq!(out.len(), 3);
-        assert_eq!(out[0], "a8e7ea3b-ce80-49e1-b079-9dcd293af8a6");
+        assert_eq!(out[0], "11111111-1111-1111-1111-111111111111");
     }
 
     #[test]

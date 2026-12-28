@@ -6319,7 +6319,7 @@ impl Render for CacheApp {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--bench") {
-        let vol = args.get(2).map(String::as_str).unwrap_or("frossbit");
+        let vol = args.get(2).map(String::as_str).unwrap_or("");
         let secs: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(5);
         std::process::exit(run_headless_bench(vol, secs));
     }
@@ -7450,7 +7450,7 @@ mod tests {
         assert_eq!(parse_leading_num("1,234 IOPS"), 1234.0);
         assert_eq!(parse_leading_num("soon"), 0.0);
         let rec = BenchRecord {
-            volume: "frossbit".into(),
+            volume: "data1".into(),
             at: "2026-12-27 23:50".into(),
             mode: "write-back".into(),
             duration_s: 5,
