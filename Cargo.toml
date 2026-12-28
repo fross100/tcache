@@ -2,7 +2,7 @@
 name = "tcache"
 version = "0.2.0"
 edition = "2024"
-description = "TCache: GPUI dashboard for SSD-cached hard disks (formerly Optane Cache)"
+description = "GPUI dashboard for managing an SSD/NVMe write-back cache for hard disks"
 
 [lib]
 name = "optane_cache"

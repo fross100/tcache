@@ -2,7 +2,7 @@
 Type=Application
 Name=TCache
 GenericName=SSD cache manager
-Comment=Write-back cache for hard disks using a spare SSD or NVMe drive
+Comment=Use a spare SSD or NVMe drive as a write-back cache for hard disks
 Exec=__EXEC__
 Icon=optane-cache
 Terminal=false
