@@ -7,6 +7,6 @@ Exec=__EXEC__
 Icon=optane-cache
 Terminal=false
 Categories=System;Utility;Settings;Monitor;
-Keywords=cache;ssd;optane;disk;hdd;dm-cache;
+Keywords=cache;ssd;nvme;disk;hdd;dm-cache;
 StartupNotify=true
 StartupWMClass=optane-cache
