@@ -5,15 +5,15 @@ edition = "2024"
 description = "GPUI dashboard for managing an SSD/NVMe write-back cache for hard disks"
 
 [lib]
-name = "optane_cache"
+name = "tcache"
 path = "src/lib.rs"
 
 [[bin]]
-name = "optane-cache-gui"
+name = "tcache"
 path = "src/bin/gui.rs"
 
 [[bin]]
-name = "optane-cache-helper"
+name = "tcache-helper"
 path = "src/bin/helper.rs"
 
 [dependencies]

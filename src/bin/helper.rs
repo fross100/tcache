@@ -1,27 +1,27 @@
 //! Root-side helper for the TCache GUI.
 //!
-//! Installed as /usr/local/libexec/optane-cache-helper with a NOPASSWD sudoers entry for
+//! Installed as /usr/local/libexec/tcache-helper with a NOPASSWD sudoers entry for
 //! the desktop user, so the GUI can read dm-cache statistics and switch cache modes
 //! without a password prompt. Input is validated strictly; every external command is
 //! invoked with an argument vector (never through a shell).
 //!
-//!   optane-cache-helper status
-//!   optane-cache-helper set-mode <volume> <writeback|writethrough>
-//!   optane-cache-helper flush <volume>
-//!   optane-cache-helper deactivate <volume>
-//!   optane-cache-helper activate <volume>
-//!   optane-cache-helper stop-blockers-activate <volume>
-//!   optane-cache-helper stop-blockers-deactivate <volume>
-//!   optane-cache-helper candidates
-//!   optane-cache-helper disks
-//!   optane-cache-helper add-disk <block-device>
-//!   optane-cache-helper setup-candidates
-//!   optane-cache-helper setup <cache-disk> <target1,target2,...> [<mib1,mib2,...>]
-//!   optane-cache-helper remove-disk <volume>
-//!   optane-cache-helper check
-//!   optane-cache-helper smart-test <disk>
+//!   tcache-helper status
+//!   tcache-helper set-mode <volume> <writeback|writethrough>
+//!   tcache-helper flush <volume>
+//!   tcache-helper deactivate <volume>
+//!   tcache-helper activate <volume>
+//!   tcache-helper stop-blockers-activate <volume>
+//!   tcache-helper stop-blockers-deactivate <volume>
+//!   tcache-helper candidates
+//!   tcache-helper disks
+//!   tcache-helper add-disk <block-device>
+//!   tcache-helper setup-candidates
+//!   tcache-helper setup <cache-disk> <target1,target2,...> [<mib1,mib2,...>]
+//!   tcache-helper remove-disk <volume>
+//!   tcache-helper check
+//!   tcache-helper smart-test <disk>
 
-use optane_cache::model::{ActionResult, CacheDiskItem, CheckItem, CheckReport, DiskChoices, DiskInfo, DiskItem, DiskReport, OptaneInfo, PartInfo, SetupCandidates, Status, VolumeStatus};
+use tcache::model::{ActionResult, CacheDiskItem, CheckItem, CheckReport, DiskChoices, DiskInfo, DiskItem, DiskReport, CacheInfo, PartInfo, SetupCandidates, Status, VolumeStatus};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::fs;
@@ -39,16 +39,18 @@ const LSBLK: &str = "/usr/bin/lsblk";
 const TUNE2FS: &str = "/usr/bin/tune2fs";
 
 const UNIT_DIR: &str = "/etc/systemd/system";
-const STATE_DIR: &str = "/var/lib/optane-cache";
-const VOLUMES_FILE: &str = "/var/lib/optane-cache/volumes.json";
-const HELPER_PATH: &str = "/usr/local/libexec/optane-cache-helper";
-const SUDOERS_FILE: &str = "/etc/sudoers.d/90-optane-cache-gui";
-const UDEV_RULE: &str = "/etc/udev/rules.d/90-optane-cache-ignore.rules";
+const STATE_DIR: &str = "/var/lib/tcache";
+const VOLUMES_FILE: &str = "/var/lib/tcache/volumes.json";
+const LEGACY_VOLUMES_FILE: &str = "/var/lib/optane-cache/volumes.json";
+const HELPER_PATH: &str = "/usr/local/libexec/tcache-helper";
+const SUDOERS_FILE: &str = "/etc/sudoers.d/90-tcache";
+const UDEV_RULE: &str = "/etc/udev/rules.d/90-tcache-ignore.rules";
+const LEGACY_UDEV_RULE: &str = "/etc/udev/rules.d/90-optane-cache-ignore.rules";
 const SETUP_META: u64 = 262_144; // 128 MiB cache metadata per volume
 const SETUP_MIN_DATA: u64 = 2_097_152; // 1 GiB cache data per volume
 
-/// One cached volume. Persisted in /var/lib/optane-cache/volumes.json so disks added
-/// from the GUI survive restarts; the two original volumes are seeded on first read.
+/// One cached volume. Persisted in /var/lib/tcache/volumes.json so disks added
+/// from the GUI survive restarts. Earlier installs stored it under /var/lib/optane-cache.
 /// Fields are leaked &'static str because the helper is a short-lived CLI process.
 #[derive(Clone, Serialize)]
 struct VolSpec {
@@ -85,24 +87,34 @@ fn save_volumes(vols: &[VolSpec]) -> Result<(), String> {
     fs::rename(&tmp, VOLUMES_FILE).map_err(|e| format!("cannot replace {VOLUMES_FILE}: {e}"))
 }
 
+fn parse_volumes(text: &str) -> Vec<VolSpec> {
+    serde_json::from_str::<Vec<VolSpecRaw>>(text)
+        .map(|raw| {
+            raw.into_iter()
+                .map(|r| VolSpec {
+                    id: leak(r.id),
+                    dm_name: leak(r.dm_name),
+                    mount: leak(r.mount),
+                    origin_partuuid: leak(r.origin_partuuid),
+                    data_partuuid: leak(r.data_partuuid),
+                    service: leak(r.service),
+                    fs_type: leak(r.fs_type.unwrap_or_else(|| "ext4".into())),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn load_volumes() -> Vec<VolSpec> {
     if let Ok(text) = fs::read_to_string(VOLUMES_FILE) {
-        if let Ok(raw) = serde_json::from_str::<Vec<VolSpecRaw>>(&text) {
-            if !raw.is_empty() {
-                return raw
-                    .into_iter()
-                    .map(|r| VolSpec {
-                        id: leak(r.id),
-                        dm_name: leak(r.dm_name),
-                        mount: leak(r.mount),
-                        origin_partuuid: leak(r.origin_partuuid),
-                        data_partuuid: leak(r.data_partuuid),
-                        service: leak(r.service),
-                        fs_type: leak(r.fs_type.unwrap_or_else(|| "ext4".into())),
-                    })
-                    .collect();
-            }
+        return parse_volumes(&text);
+    }
+    if let Ok(text) = fs::read_to_string(LEGACY_VOLUMES_FILE) {
+        let vols = parse_volumes(&text);
+        if !vols.is_empty() {
+            let _ = save_volumes(&vols);
         }
+        return vols;
     }
     Vec::new()
 }
@@ -127,7 +139,7 @@ fn main() {
         Some("check") => serde_json::to_string(&collect_check()).unwrap_or_default(),
         Some("smart-test") => serde_json::to_string(&smart_test(arg(1).unwrap_or(""))).unwrap_or_default(),
         _ => {
-            eprintln!("usage: optane-cache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk> | stop-blockers-activate <volume> | stop-blockers-deactivate <volume>");
+            eprintln!("usage: tcache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk> | stop-blockers-activate <volume> | stop-blockers-deactivate <volume>");
             std::process::exit(2);
         }
     };
@@ -329,7 +341,7 @@ fn fstab_set_mount(spec: &VolSpec, cached: bool) -> Result<(), String> {
         out.push_str(&new_line);
         out.push('\n');
     }
-    let backup = "/etc/fstab.optane-cache.orig";
+    let backup = "/etc/fstab.tcache.orig";
     if !Path::new(backup).exists() {
         let _ = fs::write(backup, &content);
     }
@@ -558,7 +570,7 @@ fn collect_status() -> Status {
     let vols = load_volumes();
     Status {
         timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        optane: collect_cache_info(),
+        cache_info: collect_cache_info(),
         volumes: vols.iter().map(collect_volume).collect(),
     }
 }
@@ -752,10 +764,10 @@ fn collect_volume(spec: &VolSpec) -> VolumeStatus {
     v
 }
 
-fn collect_cache_info() -> OptaneInfo {
-    let mut info = OptaneInfo::default();
+fn collect_cache_info() -> CacheInfo {
+    let mut info = CacheInfo::default();
 
-    let Some((ctrl, block, model)) = find_optane() else {
+    let Some((ctrl, block, model)) = find_cache_disk() else {
         return info;
     };
 
@@ -802,9 +814,9 @@ fn collect_cache_info() -> OptaneInfo {
 }
 
 /// (nvme controller like "nvme1" or "" for SATA, block disk like "nvme1n1"/"sdb", model)
-/// of the cache drive: the Optane drive when one is present, otherwise whichever disk
-/// currently hosts the registry's cache-data partitions (any SSD/NVMe works).
-fn find_optane() -> Option<(String, String, String)> {
+/// of the cache drive: an Intel Optane/MEMPEK drive when one is present, otherwise
+/// whichever disk currently hosts the registry's cache-data partitions (any SSD/NVMe works).
+fn find_cache_disk() -> Option<(String, String, String)> {
     if let Ok(entries) = fs::read_dir("/sys/class/nvme") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -926,8 +938,8 @@ fn system_disk_devs() -> Vec<String> {
 }
 
 /// (largest free 1 MiB aligned gap in sectors, gap start sector, total sectors) on the cache drive.
-fn optane_free_sectors() -> (u64, u64, u64) {
-    let Some((_, disk, _)) = find_optane() else {
+fn cache_free_sectors() -> (u64, u64, u64) {
+    let Some((_, disk, _)) = find_cache_disk() else {
         return (0, 0, 0);
     };
     let total = read_trim(format!("/sys/class/block/{disk}/size"))
@@ -976,8 +988,8 @@ fn optane_free_sectors() -> (u64, u64, u64) {
 /// Everything the GUI's Add Disk dialog needs: free cache space and all recognised disks.
 fn collect_choices() -> DiskChoices {
     let vols = load_volumes();
-    let optane_disk = find_optane().map(|(_, d, _)| d).unwrap_or_default();
-    let (gap_sectors, _, optane_total_sectors) = optane_free_sectors();
+    let cache_disk = find_cache_disk().map(|(_, d, _)| d).unwrap_or_default();
+    let (gap_sectors, _, cache_total_sectors) = cache_free_sectors();
     let system_devs = system_disk_devs();
     let mut items: Vec<DiskItem> = Vec::new();
 
@@ -1009,11 +1021,11 @@ fn collect_choices() -> DiskChoices {
                 }
                 name.clone()
             };
-            if parent == optane_disk || name == optane_disk {
+            if parent == cache_disk || name == cache_disk {
                 continue;
             }
             // the whole disk that backs the cache drive is never a candidate
-            if find_optane().map(|(_, d, _)| d) == Some(parent.clone()) {
+            if find_cache_disk().map(|(_, d, _)| d) == Some(parent.clone()) {
                 continue;
             }
 
@@ -1069,8 +1081,8 @@ fn collect_choices() -> DiskChoices {
     items.sort_by(|a, b| rank(&a.state).cmp(&rank(&b.state)).then(a.dev.cmp(&b.dev)));
 
     DiskChoices {
-        optane_free_bytes: gap_sectors * 512,
-        optane_total_bytes: optane_total_sectors * 512,
+        cache_free_bytes: gap_sectors * 512,
+        cache_total_bytes: cache_total_sectors * 512,
         cache_data_bytes: vols.iter().map(|v| block_bytes(&part_dev(&v.data_partuuid))).sum(),
         items,
     }
@@ -1111,8 +1123,8 @@ fn write_unit_file(spec: &VolSpec, origin_sectors: u64, meta_partuuid: &str) -> 
 }
 
 /// Look up the (node, PARTUUID) of two freshly appended cache partitions by GPT name.
-fn sfdisk_partition_lookup(optane_dev: &str, meta_name: &str, data_name: &str) -> Option<(String, String, String, String)> {
-    let out = run(SFDISK, &["--json", optane_dev]).ok()?;
+fn sfdisk_partition_lookup(cache_dev: &str, meta_name: &str, data_name: &str) -> Option<(String, String, String, String)> {
+    let out = run(SFDISK, &["--json", cache_dev]).ok()?;
     let v: serde_json::Value = serde_json::from_str(&out).ok()?;
     let parts = v.pointer("/partitiontable/partitions")?.as_array()?;
     let find = |name: &str| -> Option<(String, String)> {
@@ -1131,8 +1143,8 @@ fn sfdisk_partition_lookup(optane_dev: &str, meta_name: &str, data_name: &str) -
 }
 
 /// Delete only the partitions with the given GPT names (rollback for a failed add-disk).
-fn remove_new_partitions(optane_dev: &str, names: &[&str]) {
-    let Ok(out) = run(SFDISK, &["--json", optane_dev]) else { return };
+fn remove_new_partitions(cache_dev: &str, names: &[&str]) {
+    let Ok(out) = run(SFDISK, &["--json", cache_dev]) else { return };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else { return };
     let Some(parts) = v.pointer("/partitiontable/partitions").and_then(|p| p.as_array()) else { return };
     let mut nums: Vec<String> = Vec::new();
@@ -1151,12 +1163,12 @@ fn remove_new_partitions(optane_dev: &str, names: &[&str]) {
     if nums.is_empty() {
         return;
     }
-    let mut args: Vec<&str> = vec!["--delete", optane_dev];
+    let mut args: Vec<&str> = vec!["--delete", cache_dev];
     for n in &nums {
         args.push(n.as_str());
     }
     let _ = run(SFDISK, &args);
-    let _ = run("/usr/bin/partprobe", &[optane_dev]);
+    let _ = run("/usr/bin/partprobe", &[cache_dev]);
     let _ = run("/usr/bin/udevadm", &["settle"]);
 }
 
@@ -1221,10 +1233,10 @@ fn add_disk(dev_arg: &str) -> ActionResult {
 
     const META_SECTORS: u64 = 262_144; // 128 MiB metadata
     const MIN_DATA_SECTORS: u64 = 2_097_152; // 1 GiB minimum cache data
-    let (gap_sectors, gap_start, _) = optane_free_sectors();
+    let (gap_sectors, gap_start, _) = cache_free_sectors();
     if gap_sectors < META_SECTORS + MIN_DATA_SECTORS {
         return fail(format!(
-            "No free space on the Optane for a new cache slice: {} free, a slice needs 128 MiB metadata + at least 1 GiB cache data. All slices are already assigned to existing volumes.",
+            "No free space on the cache drive for a new cache slice: {} free, a slice needs 128 MiB metadata + at least 1 GiB cache data. All slices are already assigned to existing volumes.",
             fmt_mib(gap_sectors * 512)
         ));
     }
@@ -1244,21 +1256,21 @@ fn add_disk(dev_arg: &str) -> ActionResult {
         }
     };
 
-    let Some((_, optane_disk, _)) = find_optane() else {
+    let Some((_, cache_disk, _)) = find_cache_disk() else {
         remount_old();
-        return fail("Optane disk not found".into());
+        return fail("Cache drive not found".into());
     };
-    let optane_dev = format!("/dev/{optane_disk}");
-    let meta_name = format!("optane-meta-{id}");
-    let data_name = format!("optane-cache-{id}");
+    let cache_dev = format!("/dev/{cache_disk}");
+    let meta_name = format!("tcache-meta-{id}");
+    let data_name = format!("tcache-data-{id}");
     let script = format!(
         "start={gap_start}, size={META_SECTORS}, name=\"{meta_name}\", type=linux\nstart={data_start}, size={data_sectors}, name=\"{data_name}\", type=linux\n"
     );
-    if let Err(e) = run_stdin(SFDISK, &["--append", &optane_dev], &script) {
+    if let Err(e) = run_stdin(SFDISK, &["--append", &cache_dev], &script) {
         remount_old();
-        return fail(format!("could not append partitions to the Optane: {} - nothing was changed", first_line(&e)));
+        return fail(format!("could not append partitions to the cache drive: {} - nothing was changed", first_line(&e)));
     }
-    let _ = run("/usr/bin/partprobe", &[&optane_dev]);
+    let _ = run("/usr/bin/partprobe", &[&cache_dev]);
     let _ = run("/usr/bin/udevadm", &["settle"]);
 
     // From here on, any failure rolls the whole add back.
@@ -1270,11 +1282,11 @@ fn add_disk(dev_arg: &str) -> ActionResult {
         let _ = fstab_remove_mount(&mount);
         let _ = save_volumes(&original_vols);
         let _ = run(SYSTEMCTL, &["daemon-reload"]);
-        remove_new_partitions(&optane_dev, &[meta_name.as_str(), data_name.as_str()]);
+        remove_new_partitions(&cache_dev, &[meta_name.as_str(), data_name.as_str()]);
         remount_old();
     };
 
-    let Some((meta_dev, meta_uuid, _data_dev_node, data_uuid)) = sfdisk_partition_lookup(&optane_dev, &meta_name, &data_name) else {
+    let Some((meta_dev, meta_uuid, _data_dev_node, data_uuid)) = sfdisk_partition_lookup(&cache_dev, &meta_name, &data_name) else {
         rollback();
         return fail("partitions were added but could not be read back from sfdisk; changes were rolled back".into());
     };
@@ -1326,7 +1338,7 @@ fn add_disk(dev_arg: &str) -> ActionResult {
     ActionResult {
         ok: true,
         message: format!(
-            "{id}: /dev/{dev} is now cached by the Optane ({:.2} GiB cache slice) and mounted at {mount}. It will come back automatically on every boot.",
+            "{id}: /dev/{dev} is now cached by the cache drive ({:.2} GiB cache slice) and mounted at {mount}. It will come back automatically on every boot.",
             data_sectors as f64 * 512.0 / 1024.0 / 1024.0 / 1024.0
         ),
     }
@@ -1571,8 +1583,8 @@ fn setup(cache_arg: &str, targets_arg: &str, sizes_arg: &str) -> ActionResult {
     let mut part_names: Vec<(String, String)> = Vec::new();
     for (i, _) in infos.iter().enumerate() {
         let id = &specs_meta[i].0;
-        let meta_name = format!("optane-meta-{id}");
-        let data_name = format!("optane-cache-{id}");
+        let meta_name = format!("tcache-meta-{id}");
+        let data_name = format!("tcache-data-{id}");
         script.push_str(&format!("start={cursor}, size={META}, name=\"{meta_name}\", type=linux\n"));
         cursor += META;
         script.push_str(&format!("start={cursor}, size={}, name=\"{data_name}\", type=linux\n", data_sectors[i]));
@@ -1790,16 +1802,16 @@ fn ext_free_bytes(dev: &str) -> (u64, u64) {
 /// partitions with role, mount point and free space. Read-only.
 fn collect_disks() -> DiskReport {
     let vols = load_volumes();
-    let optane_disk = find_optane().map(|(_, d, _)| d).unwrap_or_default();
+    let cache_disk = find_cache_disk().map(|(_, d, _)| d).unwrap_or_default();
     let system_devs = system_disk_devs();
-    let (gap_sectors, _, _) = optane_free_sectors();
+    let (gap_sectors, _, _) = cache_free_sectors();
     let mut disks: Vec<DiskInfo> = Vec::new();
 
     let Some(out) = run_any(LSBLK, &["-J", "-b", "-o", "NAME,TYPE,SIZE,MODEL,SERIAL,ROTA,TRAN,MOUNTPOINT,FSTYPE,LABEL,PARTLABEL"]) else {
-        return DiskReport { disks, optane_free_bytes: gap_sectors * 512 };
+        return DiskReport { disks, cache_free_bytes: gap_sectors * 512 };
     };
     let Ok(root) = serde_json::from_str::<serde_json::Value>(&out) else {
-        return DiskReport { disks, optane_free_bytes: gap_sectors * 512 };
+        return DiskReport { disks, cache_free_bytes: gap_sectors * 512 };
     };
     let text = |v: &serde_json::Value, key: &str| -> String {
         v.get(key).and_then(|x| x.as_str()).unwrap_or("").trim().to_string()
@@ -1826,7 +1838,7 @@ fn collect_disks() -> DiskReport {
         } else {
             "SSD"
         };
-        let role = if name == optane_disk {
+        let role = if name == cache_disk {
             "cache"
         } else if system_devs.contains(&name) {
             "system"
@@ -1854,7 +1866,7 @@ fn collect_disks() -> DiskReport {
                 .and_then(|x| x.as_array())
                 .and_then(|cs| cs.iter().find_map(|c| Some(text(c, "mountpoint")).filter(|s| !s.is_empty())))
                 .unwrap_or_default();
-            // The Optane cache partitions carry no filesystem of their own; lsblk just
+            // The cache partitions carry no filesystem of their own; lsblk just
             // repeats the dm device and mount point under them, so ignore that here.
             let mount = if role == "cache" {
                 String::new()
@@ -1880,12 +1892,18 @@ fn collect_disks() -> DiskReport {
                 };
                 ("cached", d)
             } else if role == "cache" {
-                if let Some(vid) = partlabel.strip_prefix("optane-meta-") {
+                if let Some(vid) = partlabel
+                    .strip_prefix("tcache-meta-")
+                    .or_else(|| partlabel.strip_prefix("optane-meta-"))
+                {
                     ("cache-meta", format!("Cache metadata for \u{201c}{vid}\u{201d}"))
-                } else if let Some(vid) = partlabel.strip_prefix("optane-cache-") {
+                } else if let Some(vid) = partlabel
+                    .strip_prefix("tcache-data-")
+                    .or_else(|| partlabel.strip_prefix("optane-cache-"))
+                {
                     ("cache-data", format!("Cache data slice for \u{201c}{vid}\u{201d}"))
                 } else {
-                    ("other", "Optane partition".to_string())
+                    ("other", "Cache partition".to_string())
                 }
             } else if role == "system" {
                 if mount.is_empty() {
@@ -1963,7 +1981,7 @@ fn collect_disks() -> DiskReport {
         _ => 2,
     };
     disks.sort_by(|a, b| rank(&a.role).cmp(&rank(&b.role)).then(a.dev.cmp(&b.dev)));
-    DiskReport { disks, optane_free_bytes: gap_sectors * 512 }
+    DiskReport { disks, cache_free_bytes: gap_sectors * 512 }
 }
 
 // ---------------------------------------------------------------- mount blockers
@@ -2167,7 +2185,7 @@ fn part_number(part: &str) -> Option<u32> {
 }
 
 /// (meta partition, data partition) kernel names of a volume, read from its boot unit.
-fn volume_optane_parts(spec: &VolSpec) -> Option<(String, String)> {
+fn volume_cache_parts(spec: &VolSpec) -> Option<(String, String)> {
     let unit = fs::read_to_string(format!("{UNIT_DIR}/{}", spec.service)).ok()?;
     let data = part_dev(&spec.data_partuuid);
     if data.is_empty() {
@@ -2190,7 +2208,7 @@ fn volume_optane_parts(spec: &VolSpec) -> Option<(String, String)> {
 
 /// Detach a volume from the cache: it must not be running through the cache right now.
 /// Puts the fstab entry back on the raw HDD, removes the boot unit, deletes the two
-/// Optane partitions (metadata + cache data) and drops the volume from the registry.
+/// cache partitions (metadata + cache data) and drops the volume from the registry.
 /// The filesystem on the HDD is never touched.
 fn remove_disk(id: &str) -> ActionResult {
     let fail = |message: String| ActionResult { ok: false, message };
@@ -2208,9 +2226,9 @@ fn remove_disk(id: &str) -> ActionResult {
     if origin.is_empty() {
         return fail(format!("cannot find the hard disk partition of {} (PARTUUID {}). Nothing was changed.", spec.id, spec.origin_partuuid));
     }
-    let Some((meta_part, data_part)) = volume_optane_parts(spec) else {
+    let Some((meta_part, data_part)) = volume_cache_parts(spec) else {
         return fail(format!(
-            "could not find the Optane metadata and cache partitions for {} (looked in /etc/systemd/system/{}). Nothing was changed.",
+            "could not find the cache metadata and cache data partitions for {} (looked in /etc/systemd/system/{}). Nothing was changed.",
             spec.id, spec.service
         ));
     };
@@ -2225,7 +2243,7 @@ fn remove_disk(id: &str) -> ActionResult {
         return fail(format!("cannot read the partition numbers of {meta_part} / {data_part}. Nothing was changed."));
     };
     if mount_point_of(&format!("/dev/{data_part}")).is_some() || mount_point_of(&format!("/dev/{meta_part}")).is_some() {
-        return fail("an Optane cache partition is mounted. Nothing was changed.".to_string());
+        return fail("a cache partition is mounted. Nothing was changed.".to_string());
     }
 
     // 1) boot entry points back at the plain hard disk; unit is disabled and removed
@@ -2241,14 +2259,14 @@ fn remove_disk(id: &str) -> ActionResult {
     }
     let _ = run(SYSTEMCTL, &["daemon-reload"]);
 
-    // 2) delete the two Optane partitions from the partition table (sfdisk updates
+    // 2) delete the two cache partitions from the partition table (sfdisk updates
     // GPT and the kernel at once, also on a disk whose other partitions are in use)
     let dev = format!("/dev/{disk}");
     let data_arg = data_pno.to_string();
     let meta_arg = meta_pno.to_string();
     if let Err(e) = run(SFDISK, &["--force", "--delete", &dev, &data_arg, &meta_arg]) {
         return fail(format!(
-            "{} was switched back to the plain disk, but the Optane partitions could not be deleted: {}. Remove /dev/{data_part} and /dev/{meta_part} manually.",
+            "{} was switched back to the plain disk, but the cache partitions could not be deleted: {}. Remove /dev/{data_part} and /dev/{meta_part} manually.",
             spec.id,
             first_line(&e)
         ));
@@ -2263,7 +2281,7 @@ fn remove_disk(id: &str) -> ActionResult {
     ActionResult {
         ok: true,
         message: format!(
-            "{} removed from the cache: /dev/{} is back on the plain hard disk, its Optane slices (/dev/{} and /dev/{}) were freed, and the files on the disk were not touched.",
+            "{} removed from the cache: /dev/{} is back on the plain hard disk, its cache slices (/dev/{} and /dev/{}) were freed, and the files on the disk were not touched.",
             spec.id, origin, meta_part, data_part
         ),
     }
@@ -2501,7 +2519,7 @@ fn fstab_source_for(mount: &str) -> Option<String> {
     None
 }
 
-/// "Check everything" for the Health page: app install, Optane, SMART and per-volume
+/// "Check everything" for the Health page: app install, cache drive, SMART and per-volume
 /// boot/mount consistency. Read-only.
 fn collect_check() -> CheckReport {
     let mut items: Vec<CheckItem> = Vec::new();
@@ -2519,20 +2537,20 @@ fn collect_check() -> CheckReport {
     } else {
         push(&mut items, "Passwordless helper access", "warn", format!("{SUDOERS_FILE} is missing: actions will ask for a password"));
     }
-    if Path::new(UDEV_RULE).exists() {
+    if Path::new(UDEV_RULE).exists() || Path::new(LEGACY_UDEV_RULE).exists() {
         push(&mut items, "Automounter rule", "ok", "Raw cache partitions are hidden from desktop automounters".to_string());
     } else {
         push(&mut items, "Automounter rule", "warn", format!("{UDEV_RULE} is missing: an automounter could try to mount raw partitions"));
     }
 
-    let optane = find_optane();
-    match &optane {
+    let cache_drive = find_cache_disk();
+    match &cache_drive {
         Some((_, disk, model)) => {
-            let (gap, _, _) = optane_free_sectors();
+            let (gap, _, _) = cache_free_sectors();
             let free = if gap > 0 { format!("{} free for new cache slices", fmt_mib(gap * 512)) } else { "fully assigned, no free space for new slices".to_string() };
             push(&mut items, "Cache drive", "ok", format!("{} (/dev/{}) \u{2014} {}", model.trim(), disk, free));
         }
-        None => push(&mut items, "Cache drive", "fail", "No Optane drive found".to_string()),
+        None => push(&mut items, "Cache drive", "fail", "No cache drive found".to_string()),
     }
 
     let disks = collect_disks();
@@ -2556,7 +2574,7 @@ fn collect_check() -> CheckReport {
     let vols = load_volumes();
     for spec in vols.iter() {
         let label = format!("Volume \u{201c}{}\u{201d}", spec.id);
-        match volume_optane_parts(spec) {
+        match volume_cache_parts(spec) {
             Some((meta, data)) => push(&mut items, 
                 &format!("{label}: cache slices"),
                 "ok",
@@ -2565,7 +2583,7 @@ fn collect_check() -> CheckReport {
             None => push(&mut items, 
                 &format!("{label}: cache slices"),
                 "fail",
-                "Optane metadata / cache partitions not found for this volume".to_string(),
+                "Cache metadata / cache data partitions not found for this volume".to_string(),
             ),
         }
         let unit_path = format!("{UNIT_DIR}/{}", spec.service);
@@ -2726,6 +2744,6 @@ mod tests {
 
     #[test]
     fn mount_busy_detail_is_empty_for_unused_path() {
-        assert_eq!(mount_busy_detail("/tmp/optane-cache-no-such-mount-xyz"), "".to_string());
+        assert_eq!(mount_busy_detail("/tmp/tcache-no-such-mount-xyz"), "".to_string());
     }
 }

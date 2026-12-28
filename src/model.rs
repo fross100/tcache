@@ -1,4 +1,4 @@
-//! Data exchanged between the root helper (`optane-cache-helper status`) and the GUI.
+//! Data exchanged between the root helper (`tcache-helper status`) and the GUI.
 
 use serde::{Deserialize, Serialize};
 
@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 pub struct Status {
     /// Unix epoch seconds when the helper collected this snapshot.
     pub timestamp: u64,
-    pub optane: OptaneInfo,
+    #[serde(alias = "optane", rename = "cache_info")]
+    pub cache_info: CacheInfo,
     pub volumes: Vec<VolumeStatus>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct OptaneInfo {
+pub struct CacheInfo {
     pub model: String,
     pub firmware: String,
     pub serial: String,
@@ -69,7 +70,7 @@ pub struct ActionResult {
     pub message: String,
 }
 
-/// One disk or partition offered by `optane-cache-helper candidates`.
+/// One disk or partition offered by `tcache-helper candidates`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct DiskItem {
     /// Kernel block device name, e.g. "sdc1".
@@ -88,18 +89,20 @@ pub struct DiskItem {
     pub detail: String,
 }
 
-/// Answer of `optane-cache-helper candidates`: everything the Add Disk dialog needs.
+/// Answer of `tcache-helper candidates`: everything the Add Disk dialog needs.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct DiskChoices {
-    /// Largest free, 1 MiB aligned gap on the Optane (bytes) - what a new slice could use.
-    pub optane_free_bytes: u64,
-    pub optane_total_bytes: u64,
-    /// Bytes of Optane already assigned to cache-data partitions.
+    /// Largest free, 1 MiB aligned gap on the cache drive (bytes) - what a new slice could use.
+    #[serde(alias = "optane_free_bytes")]
+    pub cache_free_bytes: u64,
+    #[serde(alias = "optane_total_bytes")]
+    pub cache_total_bytes: u64,
+    /// Bytes of the cache drive already assigned to cache-data partitions.
     pub cache_data_bytes: u64,
     pub items: Vec<DiskItem>,
 }
 
-/// A whole SSD/NVMe disk offered by `optane-cache-helper setup-candidates` as a cache drive.
+/// A whole SSD/NVMe disk offered by `tcache-helper setup-candidates` as a cache drive.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct CacheDiskItem {
     /// Kernel block device name of the whole disk, e.g. "nvme1n1" or "sdc".
@@ -114,7 +117,7 @@ pub struct CacheDiskItem {
     pub volumes: Vec<String>,
 }
 
-/// Answer of `optane-cache-helper setup-candidates`: whole SSDs/NVMe drives for the
+/// Answer of `tcache-helper setup-candidates`: whole SSDs/NVMe drives for the
 /// cache role and uncached data partitions that could be accelerated.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SetupCandidates {
@@ -133,7 +136,7 @@ pub struct DiskInfo {
     pub size_bytes: u64,
     /// "NVMe" | "SSD" | "HDD"
     pub kind: String,
-    /// "cache" (the Optane) | "data" | "system"
+    /// "cache" (the cache drive) | "data" | "system"
     pub role: String,
     /// "nvme" | "sata" | "usb" | ""
     pub transport: String,
@@ -177,15 +180,16 @@ pub struct PartInfo {
     pub detail: String,
 }
 
-/// Answer of `optane-cache-helper disks`.
+/// Answer of `tcache-helper disks`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct DiskReport {
     pub disks: Vec<DiskInfo>,
-    /// Largest free gap on the Optane that a new cache slice could use (bytes).
-    pub optane_free_bytes: u64,
+    /// Largest free gap on the cache drive that a new cache slice could use (bytes).
+    #[serde(alias = "optane_free_bytes")]
+    pub cache_free_bytes: u64,
 }
 
-/// One line of `optane-cache-helper check`.
+/// One line of `tcache-helper check`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct CheckItem {
     pub name: String,
@@ -197,11 +201,30 @@ pub struct CheckItem {
     pub device: String,
 }
 
-/// Answer of `optane-cache-helper check`: health checks over cache, boot setup and drives.
+/// Answer of `tcache-helper check`: health checks over cache, boot setup and drives.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct CheckReport {
     pub items: Vec<CheckItem>,
     pub ok: usize,
     pub warn: usize,
     pub fail: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_and_disk_reports_accept_legacy_and_new_field_names() {
+        for key in ["optane", "cache_info"] {
+            let json = format!(r#"{{"timestamp":1,"{key}":{{"model":"X"}},"volumes":[]}}"#);
+            let s: Status = serde_json::from_str(&json).unwrap();
+            assert_eq!(s.cache_info.model, "X");
+        }
+        let d: DiskReport = serde_json::from_str(r#"{"disks":[],"optane_free_bytes":5}"#).unwrap();
+        assert_eq!(d.cache_free_bytes, 5);
+        let c: DiskChoices =
+            serde_json::from_str(r#"{"optane_free_bytes":3,"optane_total_bytes":9,"cache_data_bytes":0,"items":[]}"#).unwrap();
+        assert_eq!((c.cache_free_bytes, c.cache_total_bytes), (3, 9));
+    }
 }

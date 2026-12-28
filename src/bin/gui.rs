@@ -1,7 +1,7 @@
 //! TCache - GPUI dashboard for the dm-cache volumes on this machine.
 //!
 //! The GUI itself runs unprivileged. Every 2 s it asks the root helper
-//! (`sudo -n /usr/local/libexec/optane-cache-helper status`) for a JSON snapshot of
+//! (`sudo -n /usr/local/libexec/tcache-helper status`) for a JSON snapshot of
 //! both caches and renders it; mode switches and flushes go through the same helper.
 
 use gpui::{
@@ -11,8 +11,8 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
-use optane_cache::bench::{self, PhaseResult};
-use optane_cache::model::{ActionResult, CheckReport, DiskChoices, DiskReport, SetupCandidates, Status, VolumeStatus};
+use tcache::bench::{self, PhaseResult};
+use tcache::model::{ActionResult, CheckReport, DiskChoices, DiskReport, SetupCandidates, Status, VolumeStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::process::Command;
@@ -364,12 +364,18 @@ fn button_content(label: &'static str, icon_data: Option<&'static [u8]>, icon_si
 
 // ---------------------------------------------------------------- helper bridge
 
-const HELPER: &str = "/usr/local/libexec/optane-cache-helper";
+const HELPER: &str = "/usr/local/libexec/tcache-helper";
+const LEGACY_HELPER: &str = "/usr/local/libexec/optane-cache-helper";
+
+/// Use the new helper path once installed; fall back to the old one before ./install.sh runs.
+fn active_helper() -> &'static str {
+    if std::path::Path::new(HELPER).exists() { HELPER } else { LEGACY_HELPER }
+}
 
 fn run_helper(args: &[&str]) -> Result<String, String> {
     let out = Command::new("sudo")
         .arg("-n")
-        .arg(HELPER)
+        .arg(active_helper())
         .args(args)
         .output()
         .map_err(|e| format!("cannot run sudo: {e}"))?;
@@ -534,15 +540,23 @@ impl Default for Settings {
     }
 }
 
-fn settings_path() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+fn config_base() -> std::path::PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    base.join("optane-cache").join("settings.json")
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
+}
+
+fn settings_path() -> std::path::PathBuf {
+    config_base().join("tcache").join("settings.json")
+}
+
+fn legacy_settings_path() -> std::path::PathBuf {
+    config_base().join("optane-cache").join("settings.json")
 }
 
 fn load_settings() -> Settings {
-    let Ok(text) = std::fs::read_to_string(settings_path()) else {
+    let path = if settings_path().exists() { settings_path() } else { legacy_settings_path() };
+    let Ok(text) = std::fs::read_to_string(path) else {
         return Settings::default();
     };
     let mut s: Settings = serde_json::from_str(&text).unwrap_or_default();
@@ -612,8 +626,13 @@ fn bench_records_path() -> std::path::PathBuf {
     settings_path().with_file_name("benchmarks.json")
 }
 
+fn legacy_bench_records_path() -> std::path::PathBuf {
+    legacy_settings_path().with_file_name("benchmarks.json")
+}
+
 fn load_bench_records() -> Vec<BenchRecord> {
-    std::fs::read_to_string(bench_records_path())
+    let path = if bench_records_path().exists() { bench_records_path() } else { legacy_bench_records_path() };
+    std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<Vec<BenchRecord>>(&t).ok())
         .unwrap_or_default()
@@ -2500,10 +2519,10 @@ impl CacheApp {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let device_subtitle = match &self.status {
-            Some(s) if !s.optane.model.is_empty() => format!(
+            Some(s) if !s.cache_info.model.is_empty() => format!(
                 "{} \u{00b7} {} \u{00b7} caching {} HDDs",
-                s.optane.model.trim(),
-                fmt_bytes(s.optane.capacity_bytes),
+                s.cache_info.model.trim(),
+                fmt_bytes(s.cache_info.capacity_bytes),
                 s.volumes.len()
             ),
             _ => "SSD cache for hard disks \u{00b7} write-back dashboard".to_string(),
@@ -2766,10 +2785,10 @@ impl CacheApp {
         };
 
         let (temp_value, temp_sub) = match &self.status {
-            Some(s) if s.optane.temperature_c.is_some() => {
-                let t = s.optane.temperature_c.unwrap_or(0);
-                let used = s.optane.percentage_used.map(|p| format!("{p}% life used")).unwrap_or_else(|| "life used n/a".into());
-                let health = if s.optane.health_ok { "SMART passed" } else { "SMART not reported" };
+            Some(s) if s.cache_info.temperature_c.is_some() => {
+                let t = s.cache_info.temperature_c.unwrap_or(0);
+                let used = s.cache_info.percentage_used.map(|p| format!("{p}% life used")).unwrap_or_else(|| "life used n/a".into());
+                let health = if s.cache_info.health_ok { "SMART passed" } else { "SMART not reported" };
                 (format!("{t} \u{00b0}C"), format!("{used} \u{00b7} {health}"))
             }
             _ => ("\u{2014}".to_string(), "Waiting for SMART data".to_string()),
@@ -3851,7 +3870,7 @@ impl CacheApp {
         let footer_note = div()
             .text_size(px(12.))
             .text_color(rgb(pal().text_3))
-            .child(format!("Test file: {mount}/.optane-cache-bench.tmp \u{00b7} removed after the run \u{00b7} runs are saved to ~/.config/optane-cache/benchmarks.json"));
+            .child(format!("Test file: {mount}/.tcache-bench.tmp \u{00b7} removed after the run \u{00b7} runs are saved to ~/.config/tcache/benchmarks.json"));
 
         let dialog = div()
             .w(px(720.))
@@ -3919,7 +3938,7 @@ impl CacheApp {
                 .child(format!(
                     "{} disks \u{00b7} {} free on the cache drive for new cache slices{}",
                     report.disks.len(),
-                    fmt_bytes(report.optane_free_bytes),
+                    fmt_bytes(report.cache_free_bytes),
                     if self.disks_loading { " \u{00b7} updating\u{2026}" } else { "" }
                 )),
         );
@@ -3942,7 +3961,7 @@ impl CacheApp {
                 health_line.push_str(&format!(" \u{00b7} {} h power-on", fmt_num(p)));
             }
             if d.role == "cache" {
-                health_line.push_str(&format!(" \u{00b7} {} free for new slices", fmt_bytes(report.optane_free_bytes)));
+                health_line.push_str(&format!(" \u{00b7} {} free for new slices", fmt_bytes(report.cache_free_bytes)));
             }
             let mut meta = format!("{} \u{00b7} {} \u{00b7} {}", d.path, fmt_bytes(d.size_bytes), d.kind);
             if !d.serial.is_empty() {
@@ -4915,10 +4934,10 @@ impl CacheApp {
                 }),
             ));
 
-        // ---- Optane space line + rescan
+        // ---- Cache space line + rescan
         let choices = ui.choices.as_ref();
-        let free_bytes = choices.map(|c| c.optane_free_bytes).unwrap_or(0);
-        let total_bytes = choices.map(|c| c.optane_total_bytes).unwrap_or(0);
+        let free_bytes = choices.map(|c| c.cache_free_bytes).unwrap_or(0);
+        let total_bytes = choices.map(|c| c.cache_total_bytes).unwrap_or(0);
         let cache_bytes = choices.map(|c| c.cache_data_bytes).unwrap_or(0);
         let space_ok = free_bytes >= 128 * 1024 * 1024 + 1024 * 1024 * 1024 + 32 * 1024 * 1024;
         let space_text = match choices {
@@ -6070,7 +6089,7 @@ impl CacheApp {
                             .text_color(rgb(pal().red_text))
                             .child(msg),
                     )
-                    .child(div().text_size(px(13.)).text_color(rgb(pal().text_3)).child(format!("Helper expected at {HELPER}")))
+                    .child(div().text_size(px(13.)).text_color(rgb(pal().text_3)).child(format!("Helper expected at {}", active_helper())))
                     .child(
                         div()
                             .flex()
@@ -6165,13 +6184,13 @@ impl CacheApp {
 
     fn render_footer(&self) -> impl IntoElement {
         let left = match &self.status {
-            Some(s) if !s.optane.model.is_empty() => format!(
+            Some(s) if !s.cache_info.model.is_empty() => format!(
                 "{} \u{00b7} firmware {} \u{00b7} link {} \u{00b7} {} written \u{00b7} {} power-on hours",
-                s.optane.model,
-                s.optane.firmware,
-                s.optane.link_speed,
-                s.optane.data_written_tb.map(|t| format!("{t:.1} TB")).unwrap_or_else(|| "n/a".into()),
-                s.optane.power_on_hours.map(fmt_num).unwrap_or_else(|| "n/a".into()),
+                s.cache_info.model,
+                s.cache_info.firmware,
+                s.cache_info.link_speed,
+                s.cache_info.data_written_tb.map(|t| format!("{t:.1} TB")).unwrap_or_else(|| "n/a".into()),
+                s.cache_info.power_on_hours.map(fmt_num).unwrap_or_else(|| "n/a".into()),
             ),
             _ => "dm-cache \u{00b7} 64 KiB blocks \u{00b7} smq policy".to_string(),
         };
@@ -6324,7 +6343,7 @@ fn main() {
         std::process::exit(run_headless_bench(vol, secs));
     }
     if args.get(1).map(String::as_str) == Some("--version") {
-        println!("optane-cache-gui {APP_VERSION}");
+        println!("tcache {APP_VERSION}");
         return;
     }
 
@@ -6340,7 +6359,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions { title: Some("TCache".into()), ..Default::default() }),
-                    app_id: Some("optane-cache".into()),
+                    app_id: Some("tcache".into()),
                     window_min_size: Some(size(px(1080.), px(700.))),
                     is_resizable: true,
                     ..Default::default()
@@ -6416,7 +6435,7 @@ fn main() {
         });
 }
 
-/// `optane-cache-gui --bench <volume> [seconds]`: run the same three passes as the
+/// `tcache --bench <volume> [seconds]`: run the same three passes as the
 /// Benchmark dialog without opening a window and print the results to stdout.
 fn run_headless_bench(vol: &str, secs: u64) -> i32 {
     let status = match fetch_status() {

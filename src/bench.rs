@@ -1,5 +1,5 @@
 //! Small O_DIRECT disk benchmark shared by the GUI's Benchmark dialog and by
-//! `optane-cache-gui --bench <volume> [seconds]` for headless runs.
+//! `tcache --bench <volume> [seconds]` for headless runs.
 //!
 //! All passes use a single thread and queue depth 1 on a temporary 512 MiB file at
 //! the root of the cached mount: sequential read, random 4 KiB read, sequential
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Size of the temporary test file (also the working set of the random pass).
 pub const TEST_FILE_SIZE: u64 = 512 * 1024 * 1024;
-pub const TEST_FILE_NAME: &str = ".optane-cache-bench.tmp";
+pub const TEST_FILE_NAME: &str = ".tcache-bench.tmp";
 
 const SEQ_CHUNK: usize = 1024 * 1024;
 const RAND_CHUNK: usize = 4096;

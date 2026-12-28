@@ -156,7 +156,7 @@ configuration as well.
 
 ```sh
 cargo build --release --bins
-cargo test --bins
+cargo test
 ```
 
 - `src/model.rs`: shared data structures exchanged between the GUI and the helper.
@@ -168,7 +168,7 @@ cargo test --bins
 
 ### Tests
 
-- `cargo test --bins` runs the helper and GUI unit tests (size allocation rules,
+- `cargo test` runs the model, helper and GUI unit tests (size allocation rules,
   parsing of kernel status lines, unit dependency parsing, desktop preference
   parsing, palette checks, benchmark records, SMART trend diffs, shortcut and
   container-hint helpers).

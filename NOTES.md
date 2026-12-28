@@ -1,9 +1,14 @@
 # TCache (formerly TierCache / Optane Cache) — development notes
 
 > Renamed TierCache -> TCache on 2026-12-28 (previously Optane Cache), folder
-> /mnt/podaci/Projects/tcache. Project/crate name is `tcache`; installed binary/helper/config/service identifiers stay
-> `optane-cache-*` / `dm-cache-*` / `~/.config/optane-cache` because the running
-> system integration depends on them.
+> /mnt/podaci/Projects/tcache. All CLI and user-facing slugs are now tcache:
+> binaries `tcache` (GUI/CLI, `--version`, `--bench`) and `tcache-helper`,
+> `/usr/local/libexec/tcache-helper`, `~/.config/tcache`, `/var/lib/tcache/volumes.json`,
+> `/etc/sudoers.d/90-tcache`, `/etc/udev/rules.d/90-tcache-ignore.rules`, desktop/icon
+> `tcache.*`, app_id `tcache`, new partition labels `tcache-meta-*` / `tcache-data-*`.
+> Legacy config/state paths, partition labels, old helper path and old JSON field
+> names are still read for existing installs; install.sh installs helper + sudoers
+> rule and removes old-named app/helper files.
 
 # Optane M10 16GB as a PrimoCache-style cache on AMD Linux (2 HDDs, 1 Optane)
 

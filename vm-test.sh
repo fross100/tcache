@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 VM_DIR=${VM_DIR:-/tmp/tcache-vm}
-HELPER_BIN=${HELPER_BIN:-/tmp/opencode/target-optane/release/optane-cache-helper}
+HELPER_BIN=${HELPER_BIN:-target/release/tcache-helper}
 TIMEOUT=${TIMEOUT:-420}
 IMG_URL="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
 mkdir -p "$VM_DIR"
@@ -71,7 +71,7 @@ sleep 1
 sleep 1
 mkfs.ext4 -q -L VMData /dev/vdc1
 say "--- setup-candidates"
-/usr/local/libexec/optane-cache-helper setup-candidates > /root/cands.json
+/usr/local/libexec/tcache-helper setup-candidates > /root/cands.json
 python3 - <<'PY' >> "$LOG" 2>&1 || cat /root/cands.json >> "$LOG"
 import json
 c=json.load(open('/root/cands.json'))
@@ -79,7 +79,7 @@ print("cache_disks:", [(d['dev'], d['state'], d['detail']) for d in c['cache_dis
 print("targets:", [(d['dev'], d['state'], d['detail']) for d in c['targets']])
 PY
 say "--- setup /dev/nvme0n1 /dev/vdc1 1024"
-/usr/local/libexec/optane-cache-helper setup /dev/nvme0n1 /dev/vdc1 1024 > /root/setup.json
+/usr/local/libexec/tcache-helper setup /dev/nvme0n1 /dev/vdc1 1024 > /root/setup.json
 cat /root/setup.json >> "$LOG"
 say "--- lsblk vdb"
 lsblk -o NAME,SIZE,PARTLABEL,PARTUUID,MOUNTPOINT /dev/nvme0n1 >> "$LOG" 2>&1
@@ -88,18 +88,18 @@ grep -E "vmdata" /etc/fstab >> "$LOG" 2>&1 || say "no fstab line"
 say "--- unit"
 cat /etc/systemd/system/dm-cache-vmdata.service >> "$LOG" 2>&1
 say "--- registry"
-cat /var/lib/optane-cache/volumes.json >> "$LOG" 2>&1
+cat /var/lib/tcache/volumes.json >> "$LOG" 2>&1
 say "--- dmsetup / mount / test file"
 dmsetup ls >> "$LOG" 2>&1
 findmnt /mnt/vmdata -o SOURCE,TARGET,FSTYPE >> "$LOG" 2>&1
 echo "hello-through-cache" > /mnt/vmdata/test.txt && cat /mnt/vmdata/test.txt >> "$LOG" 2>&1
 say "--- status after setup"
-/usr/local/libexec/optane-cache-helper status >> "$LOG" 2>&1
+/usr/local/libexec/tcache-helper status >> "$LOG" 2>&1
 say "--- deactivate"
-/usr/local/libexec/optane-cache-helper deactivate vmdata >> "$LOG" 2>&1
+/usr/local/libexec/tcache-helper deactivate vmdata >> "$LOG" 2>&1
 findmnt /mnt/vmdata -o SOURCE,TARGET >> "$LOG" 2>&1
 say "--- activate"
-/usr/local/libexec/optane-cache-helper activate vmdata >> "$LOG" 2>&1
+/usr/local/libexec/tcache-helper activate vmdata >> "$LOG" 2>&1
 findmnt /mnt/vmdata -o SOURCE,TARGET >> "$LOG" 2>&1
 say "--- stage1 done, scheduling stage2 on boot"
 cat > /etc/systemd/system/vm-stage2.service <<'EOF'
@@ -127,19 +127,19 @@ for i in $(seq 1 30); do
 done
 say "boot mount source: $src"
 findmnt /mnt/vmdata -o SOURCE,TARGET,FSTYPE >> "$LOG" 2>&1
-/usr/local/libexec/optane-cache-helper status >> "$LOG" 2>&1
-/usr/local/libexec/optane-cache-helper check >> "$LOG" 2>&1
+/usr/local/libexec/tcache-helper status >> "$LOG" 2>&1
+/usr/local/libexec/tcache-helper check >> "$LOG" 2>&1
 echo "after-boot" > /mnt/vmdata/boot.txt 2>>"$LOG" && cat /mnt/vmdata/boot.txt >> "$LOG" 2>&1
 say "--- deactivate before remove"
-/usr/local/libexec/optane-cache-helper deactivate vmdata >> "$LOG" 2>&1
+/usr/local/libexec/tcache-helper deactivate vmdata >> "$LOG" 2>&1
 findmnt /mnt/vmdata -o SOURCE,TARGET >> "$LOG" 2>&1
 say "--- remove-disk vmdata"
-/usr/local/libexec/optane-cache-helper remove-disk vmdata >> "$LOG" 2>&1
+/usr/local/libexec/tcache-helper remove-disk vmdata >> "$LOG" 2>&1
 say "--- after remove"
 lsblk -o NAME,SIZE,PARTLABEL,MOUNTPOINT /dev/nvme0n1 >> "$LOG" 2>&1
 grep -n "vmdata" /etc/fstab >> "$LOG" 2>&1 || say "no fstab entry"
 ls /etc/systemd/system/dm-cache-vmdata.service >> "$LOG" 2>&1 || say "unit removed"
-cat /var/lib/optane-cache/volumes.json >> "$LOG" 2>&1
+cat /var/lib/tcache/volumes.json >> "$LOG" 2>&1
 cat /mnt/vmdata/test.txt >> "$LOG" 2>&1 || say "files still readable"
 say "=== STAGE2 done ==="
 systemctl poweroff -f
@@ -166,7 +166,7 @@ users:
   - default
 ssh_pwauth: false
 write_files:
-  - path: /usr/local/libexec/optane-cache-helper
+  - path: /usr/local/libexec/tcache-helper
     permissions: '0755'
     encoding: b64
     content: |
@@ -226,7 +226,7 @@ check "hello-through-cache" "wrote and read a file through the cache"
 check "STAGE2 boot start" "VM rebooted into stage 2"
 check "boot mount source: /dev/mapper/vmdata-cache" "cache came back automatically after reboot"
 check "after-boot" "file readable through cache after reboot"
-check '"model":"QEMU NVMe Ctrl"' "non-Optane NVMe recognized as cache drive (status)"
+check '"model":"QEMU NVMe Ctrl"' "generic NVMe recognized as cache drive (status)"
 check '"name":"Cache drive"' "check reports the cache drive row"
 check "removed from the cache" "remove-disk succeeded"
 check "STAGE2 done" "stage 2 finished"
