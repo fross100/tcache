@@ -217,7 +217,8 @@ mod tests {
     #[test]
     fn status_and_disk_reports_accept_legacy_and_new_field_names() {
         for key in ["optane", "cache_info"] {
-            let json = format!(r#"{{"timestamp":1,"{key}":{{"model":"X"}},"volumes":[]}}"#);
+            let info = r#"{"model":"X","firmware":"","serial":"","capacity_bytes":0,"link_speed":"","health_ok":true,"cache_data_bytes":0}"#;
+            let json = format!(r#"{{"timestamp":1,"{key}":{info},"volumes":[]}}"#);
             let s: Status = serde_json::from_str(&json).unwrap();
             assert_eq!(s.cache_info.model, "X");
         }
