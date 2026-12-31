@@ -403,6 +403,16 @@ fn run_action(args: &[&str]) -> ActionResult {
 
 // ---------------------------------------------------------------- formatting
 
+fn fmt_compact(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
 fn fmt_bytes(bytes: u64) -> String {
     const K: f64 = 1024.0;
     let v = bytes as f64;
@@ -996,6 +1006,7 @@ struct CacheApp {
     disks_loading: bool,
     disks_fetched: Option<std::time::Instant>,
     mount_busy: Option<String>,
+    details_open: Vec<bool>,
     check: Option<CheckReport>,
     check_error: Option<String>,
     check_loading: bool,
@@ -1075,6 +1086,7 @@ impl CacheApp {
             disks_loading: false,
             disks_fetched: None,
             mount_busy: None,
+            details_open: (0..volume_count).map(|_| false).collect(),
             check: None,
             check_error: None,
             check_loading: false,
@@ -1106,6 +1118,7 @@ impl CacheApp {
                     self.activate_hint.push(None);
                     self.deactivate_hint.push(None);
                     self.bench_history.push(Vec::new());
+                    self.details_open.push(false);
                 }
                 for (i, vol) in status.volumes.iter().enumerate().take(self.history.len()) {
                     let cur = Counters {
@@ -2824,45 +2837,34 @@ impl CacheApp {
         let hit_rate = if reads > 0 { hits as f64 / reads as f64 * 100.0 } else { 0.0 };
         let hit_value = if reads > 0 { format!("{hit_rate:.1}%") } else { "\u{2014}".to_string() };
         let hit_sub = if reads > 0 {
-            format!("{} of {} reads from the cache", fmt_num(hits), fmt_num(reads))
+            format!("{} of {} reads", fmt_num(hits), fmt_num(reads))
         } else {
-            "No reads measured yet".to_string()
+            "No reads yet".to_string()
         };
 
         let used_pct = util_pct(used, total);
-        let usage_value = format!("{:.2} / {:.2}", used as f64 / 1073741824.0, total as f64 / 1073741824.0);
-        let usage_sub = format!("GiB in use \u{00b7} {:.1}% of the cache", used_pct);
+        let usage_value = format!("{:.1} / {:.1} GiB", used as f64 / 1073741824.0, total as f64 / 1073741824.0);
+        let usage_sub = format!("{:.0}% used", used_pct);
 
         let dirty_value = if dirty > 0 { fmt_mb(dirty) } else { "0 MiB".to_string() };
         let dirty_sub = if dirty_blocks > 0 {
-            format!("{} dirty blocks waiting for write-back", fmt_num(dirty_blocks))
+            format!("{} blocks waiting", fmt_num(dirty_blocks))
         } else {
-            "Nothing unwritten \u{2014} HDD is up to date".to_string()
-        };
-
-        let (temp_value, temp_sub) = match &self.status {
-            Some(s) if s.cache_info.temperature_c.is_some() => {
-                let t = s.cache_info.temperature_c.unwrap_or(0);
-                let used = s.cache_info.percentage_used.map(|p| format!("{p}% life used")).unwrap_or_else(|| "life used n/a".into());
-                let health = if s.cache_info.health_ok { "SMART passed" } else { "SMART not reported" };
-                (format!("{t} \u{00b0}C"), format!("{used} \u{00b7} {health}"))
-            }
-            _ => ("\u{2014}".to_string(), "Waiting for SMART data".to_string()),
+            "All writes on HDD".to_string()
         };
 
         let a = stat_tile("Read hit rate", hit_value, hit_sub, pal().text);
         let b = stat_tile("Cache in use", usage_value, usage_sub, pal().text);
         let c = stat_tile("Unwritten data", dirty_value, dirty_sub, if dirty > 0 { pal().accent } else { pal().text });
-        let d = stat_tile("Cache drive", temp_value, temp_sub, pal().text);
         if content_w >= 860.0 {
-            div().flex().gap(px(12.)).child(a).child(b).child(c).child(d)
+            div().flex().gap(px(12.)).child(a).child(b).child(c)
         } else {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
                 .child(div().flex().gap(px(12.)).child(a).child(b))
-                .child(div().flex().gap(px(12.)).child(c).child(d))
+                .child(c)
         }
     }
 
@@ -3131,11 +3133,12 @@ impl CacheApp {
         let hit_rate = if reads > 0 { vol.read_hits as f64 / reads as f64 * 100.0 } else { 0.0 };
         let hit_big = if reads > 0 { format!("{hit_rate:.1}%") } else { "\u{2014}".to_string() };
         let hit_caption = if reads > 0 {
-            format!("{} hits \u{00b7} {} misses", fmt_num(vol.read_hits), fmt_num(vol.read_misses))
+            format!("{} hits \u{00b7} {} misses", fmt_compact(vol.read_hits), fmt_compact(vol.read_misses))
         } else {
             "No reads recorded yet".to_string()
         };
 
+        let details_open = self.details_open.get(idx).copied().unwrap_or(false);
         let hero = div()
             .flex()
             .items_end()
@@ -3247,8 +3250,7 @@ impl CacheApp {
                     .gap(px(12.))
                     .child(div().text_size(px(13.)).text_color(rgb(pal().text_2)).child("Cache mode"))
                     .child(div().flex().gap(px(4.)).rounded(px(10.)).bg(rgb(pal().inset)).border_1().border_color(rgb(pal().border_soft)).p(px(4.)).child(wb_tab).child(wt_tab)),
-            )
-            .child(div().text_size(px(13.)).line_height(px(18.)).text_color(rgb(pal().text_3)).child(mode_hint));
+            );
 
         if confirm {
             mode_block = mode_block.child(
@@ -3341,9 +3343,9 @@ impl CacheApp {
                 None => label.to_string(),
             }
         } else if vol.dirty_blocks > 0 {
-            format!("{} ({}) not yet on the HDD", fmt_num(vol.dirty_blocks), fmt_mb(vol.dirty_bytes))
+            format!("{} pending", fmt_mb(vol.dirty_bytes))
         } else {
-            "All writes are already on the HDD".to_string()
+            "Up to date".to_string()
         };
         let bench_button = secondary_button_small(
             ("bench-button", idx),
@@ -3389,16 +3391,38 @@ impl CacheApp {
                 }
             }),
         );
-        let facts = div()
+        let details_button = secondary_button_small(
+            ("details-toggle", idx),
+            if details_open { "Hide details" } else { "Details" },
+            None,
+            true,
+            cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                if let Some(slot) = this.details_open.get_mut(idx) {
+                    *slot = !*slot;
+                }
+                cx.notify();
+            }),
+        );
+        let facts_text = format!(
+            "{} \u{2192} {} \u{00b7} {} blocks \u{00b7} {}",
+            vol.origin_dev, vol.dm_name, fmt_num(vol.cache_total_blocks), vol.policy
+        );
+        let mut details_block = div().flex().flex_col().gap(px(10.));
+        if details_open {
+            details_block = details_block
+                .child(div().h(px(1.)).w_full().bg(rgb(pal().border_soft)))
+                .child(metrics)
+                .child(div().text_size(px(13.)).line_height(px(18.)).text_color(rgb(pal().text_3)).child(mode_hint))
+                .child(div().text_size(px(12.)).text_color(rgb(pal().text_3)).child(facts_text));
+        }
+
+        let footer_row = div()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.))
             .pt(px(2.))
-            .child(div().text_size(px(13.)).text_color(rgb(pal().text_3)).child(format!(
-                "{} \u{2192} {} \u{00b7} {} blocks \u{00b7} {}",
-                vol.origin_dev, vol.dm_name, fmt_num(vol.cache_total_blocks), vol.policy
-            )))
+            .child(details_button)
             .child(deactivate_button);
 
         let deact_hint = self.deactivate_hint.get(idx).and_then(|h| h.as_ref()).is_some();
@@ -3407,12 +3431,11 @@ impl CacheApp {
             .flex_col()
             .gap(px(12.))
             .child(hero)
-            .child(div().h(px(1.)).w_full().bg(rgb(pal().border_soft)))
-            .child(metrics)
             .child(usage)
             .child(mode_block)
             .child(flush_row)
-            .child(facts)
+            .child(details_block)
+            .child(footer_row)
             .when(!is_busy && deact_hint, |d| {
                 d.child(
                     div()
@@ -7375,7 +7398,7 @@ fn init_focus_map(cx: &mut Context<CacheApp>) {
         "health-copy", "mode-wb", "mode-wt", "set-bench", "set-poll", "set-theme", "smart-test",
         "set-accent", "shortcut-key", "stop-blockers-button", "remove-disk-button",
         "stop-deact-button", "confirm-wb", "cancel-wb", "disk-row", "wiz-cache", "wiz-target",
-        "mount-action",
+        "mount-action", "details-toggle",
     ];
     FOCUS_MAP.with(|m| {
         let mut m = m.borrow_mut();
@@ -7549,6 +7572,13 @@ mod tests {
             assert_eq!(page_from_key(page_key(page)), page);
         }
         assert_eq!(page_from_key("nonsense"), Page::Dashboard);
+    }
+
+    #[test]
+    fn compact_counts_shorten_large_numbers() {
+        assert_eq!(fmt_compact(999), "999");
+        assert_eq!(fmt_compact(1_500), "1.5k");
+        assert_eq!(fmt_compact(33_628_998), "33.6M");
     }
 
     #[test]
