@@ -130,6 +130,13 @@ findmnt /mnt/vmdata -o SOURCE,TARGET,FSTYPE >> "$LOG" 2>&1
 /usr/local/libexec/tcache-helper status >> "$LOG" 2>&1
 /usr/local/libexec/tcache-helper check >> "$LOG" 2>&1
 echo "after-boot" > /mnt/vmdata/boot.txt 2>>"$LOG" && cat /mnt/vmdata/boot.txt >> "$LOG" 2>&1
+say "--- unmount-volume vmdata"
+/usr/local/libexec/tcache-helper stop-blockers-unmount vmdata >> "$LOG" 2>&1
+if [ -z "$(findmnt -n -o SOURCE /mnt/vmdata 2>/dev/null)" ]; then say "vmdata unmounted ok"; else say "vmdata STILL MOUNTED"; fi
+say "--- mount-volume vmdata"
+/usr/local/libexec/tcache-helper mount-volume vmdata >> "$LOG" 2>&1
+if [ "$(findmnt -n -o SOURCE /mnt/vmdata 2>/dev/null)" = "/dev/mapper/vmdata-cache" ]; then say "vmdata remounted through cache"; else say "vmdata remount FAILED"; fi
+cat /mnt/vmdata/boot.txt >> "$LOG" 2>&1 || say "file unreadable after remount"
 say "--- deactivate before remove"
 /usr/local/libexec/tcache-helper deactivate vmdata >> "$LOG" 2>&1
 findmnt /mnt/vmdata -o SOURCE,TARGET >> "$LOG" 2>&1
@@ -228,6 +235,8 @@ check "boot mount source: /dev/mapper/vmdata-cache" "cache came back automatical
 check "after-boot" "file readable through cache after reboot"
 check '"model":"QEMU NVMe Ctrl"' "generic NVMe recognized as cache drive (status)"
 check '"name":"Cache drive"' "check reports the cache drive row"
+check "vmdata unmounted ok" "unmount-volume unmounted the volume"
+check "vmdata remounted through cache" "mount-volume mounted through the cache again"
 check "removed from the cache" "remove-disk succeeded"
 check "STAGE2 done" "stage 2 finished"
 echo

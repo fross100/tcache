@@ -10,8 +10,11 @@
 //!   tcache-helper flush <volume>
 //!   tcache-helper deactivate <volume>
 //!   tcache-helper activate <volume>
+//!   tcache-helper mount-volume <volume>
+//!   tcache-helper unmount-volume <volume>
 //!   tcache-helper stop-blockers-activate <volume>
 //!   tcache-helper stop-blockers-deactivate <volume>
+//!   tcache-helper stop-blockers-unmount <volume>
 //!   tcache-helper candidates
 //!   tcache-helper disks
 //!   tcache-helper add-disk <block-device>
@@ -128,8 +131,11 @@ fn main() {
         Some("flush") => serde_json::to_string(&flush(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("deactivate") => serde_json::to_string(&deactivate(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("activate") => serde_json::to_string(&activate(arg(1).unwrap_or(""))).unwrap_or_default(),
+        Some("mount-volume") => serde_json::to_string(&mount_volume(arg(1).unwrap_or(""))).unwrap_or_default(),
+        Some("unmount-volume") => serde_json::to_string(&unmount_volume(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("stop-blockers-activate") => serde_json::to_string(&stop_blockers_activate(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("stop-blockers-deactivate") => serde_json::to_string(&stop_blockers_deactivate(arg(1).unwrap_or(""))).unwrap_or_default(),
+        Some("stop-blockers-unmount") => serde_json::to_string(&stop_blockers_unmount(arg(1).unwrap_or(""))).unwrap_or_default(),
         Some("candidates") => serde_json::to_string(&collect_choices()).unwrap_or_default(),
         Some("disks") => serde_json::to_string(&collect_disks()).unwrap_or_default(),
         Some("add-disk") => serde_json::to_string(&add_disk(arg(1).unwrap_or(""))).unwrap_or_default(),
@@ -139,7 +145,7 @@ fn main() {
         Some("check") => serde_json::to_string(&collect_check()).unwrap_or_default(),
         Some("smart-test") => serde_json::to_string(&smart_test(arg(1).unwrap_or(""))).unwrap_or_default(),
         _ => {
-            eprintln!("usage: tcache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk> | stop-blockers-activate <volume> | stop-blockers-deactivate <volume>");
+            eprintln!("usage: tcache-helper status | set-mode <volume> <writeback|writethrough> | flush <volume> | deactivate <volume> | activate <volume> | mount-volume <volume> | unmount-volume <volume> | candidates | disks | add-disk <device> | setup-candidates | setup <cache-disk> <targets> [sizes_mib] | remove-disk <volume> | check | smart-test <disk> | stop-blockers-activate <volume> | stop-blockers-deactivate <volume> | stop-blockers-unmount <volume>");
             std::process::exit(2);
         }
     };
@@ -525,6 +531,93 @@ fn activate(id: &str) -> ActionResult {
             other.map(|(s, _)| s).unwrap_or_else(|| "nothing".into()),
             spec.dm_name
         )),
+    }
+}
+
+/// Mount a registered volume at its configured mount point, assembling the dm-cache
+/// device first when the cache is enabled but not currently loaded.
+fn mount_volume(id: &str) -> ActionResult {
+    let fail = |message: String| ActionResult { ok: false, message };
+    let all = load_volumes();
+    let Some(spec) = all.iter().find(|v| v.id == id) else {
+        return fail(format!("unknown volume '{id}'"));
+    };
+    if let Some((src, _)) = mount_info(spec.mount) {
+        return ActionResult { ok: true, message: format!("{} is already mounted at {} from {}.", spec.id, spec.mount, src) };
+    }
+    if service_enabled(spec) && run(DMSETUP, &["info", spec.dm_name]).is_err() {
+        if let Err(e) = run(SYSTEMCTL, &["start", spec.service]) {
+            return fail(format!("could not assemble {} for {}: {}", spec.dm_name, spec.id, first_line(&e)));
+        }
+    }
+    let mut err = String::new();
+    if let Err(e) = run(SYSTEMCTL, &["start", &unit_name(spec)]) {
+        err = first_line(&e);
+    }
+    if mount_info(spec.mount).is_none() {
+        if let Err(e) = run("/usr/bin/mount", &[spec.mount]) {
+            if err.is_empty() {
+                err = first_line(&e);
+            }
+        }
+    }
+    match mount_info(spec.mount) {
+        Some((src, _)) => ActionResult {
+            ok: true,
+            message: format!("{}: mounted {} from {}.", spec.id, spec.mount, src),
+        },
+        None => fail(format!(
+            "could not mount {} at {}: {}. Check the filesystem (e.g. with an offline fsck) and try again.",
+            spec.id,
+            spec.mount,
+            if err.is_empty() { "mount failed".to_string() } else { err }
+        )),
+    }
+}
+
+/// Unmount a registered volume without tearing down the cache. Dirty write-back
+/// blocks are flushed to the HDD first, so the volume can be safely powered off.
+fn unmount_volume(id: &str) -> ActionResult {
+    let fail = |message: String| ActionResult { ok: false, message };
+    let all = load_volumes();
+    let Some(spec) = all.iter().find(|v| v.id == id) else {
+        return fail(format!("unknown volume '{id}'"));
+    };
+    let Some((src, _)) = mount_info(spec.mount) else {
+        return fail(format!("{} is not mounted at {}.", spec.id, spec.mount));
+    };
+    let through_cache = src == format!("/dev/mapper/{}", spec.dm_name) && run(DMSETUP, &["info", spec.dm_name]).is_ok();
+    if through_cache {
+        let outcome = match run_cleaner(spec) {
+            Ok(o) => o,
+            Err(e) => return fail(format!("could not flush dirty blocks before unmounting {}: {}", spec.id, e)),
+        };
+        if let Some(e) = outcome.restore_error {
+            return fail(format!("flush failed, {} left mounted: {e}", spec.id));
+        }
+        if !outcome.clean {
+            return fail(format!(
+                "still {} dirty after {:.0} s; {} left mounted \u{2014} try again",
+                fmt_mib(outcome.last_dirty_bytes),
+                outcome.elapsed.as_secs_f32(),
+                spec.id
+            ));
+        }
+    }
+    let _ = run(SYSTEMCTL, &["stop", &unit_name(spec)]);
+    if mount_info(spec.mount).is_some() {
+        let _ = run("/usr/bin/umount", &[spec.mount]);
+    }
+    if mount_info(spec.mount).is_some() {
+        return fail(format!(
+            "could not unmount {} \u{2014} something is still using it. Close it and try again.{}",
+            spec.mount,
+            mount_busy_detail(&spec.mount)
+        ));
+    }
+    ActionResult {
+        ok: true,
+        message: format!("{}: unmounted {}. Dirty data was flushed to the HDD; Mount brings it back.", spec.id, spec.mount),
     }
 }
 
@@ -996,7 +1089,7 @@ fn collect_choices() -> DiskChoices {
     if let Ok(entries) = fs::read_dir("/sys/class/block") {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if ["loop", "ram", "zram", "dm-", "sr", "md", "nbd", "mtdblock", "ubi", "nvme0c"]
+            if ["loop", "ram", "zram", "dm-", "sr", "md", "nbd", "mtdblock", "ubi"]
                 .iter()
                 .any(|p| name.starts_with(p))
             {
@@ -2500,6 +2593,44 @@ fn stop_blockers_deactivate(id: &str) -> ActionResult {
         ));
     }
     let mut res = deactivate(id);
+    if res.ok && !note.is_empty() {
+        res.message = format!("{}{}", note.trim(), format!(" {}", res.message));
+    }
+    res
+}
+
+/// Stop Docker/Podman containers holding the volume's mount, then run `unmount_volume`.
+fn stop_blockers_unmount(id: &str) -> ActionResult {
+    let fail = |m: String| ActionResult { ok: false, message: m };
+    let all = load_volumes();
+    let Some(spec) = all.iter().find(|v| v.id == id) else {
+        return fail(format!("unknown volume '{id}'"));
+    };
+    if mount_info(spec.mount).is_none() {
+        return fail(format!("{} is not mounted at {}.", spec.id, spec.mount));
+    }
+    let (dockers, podmen) = match stop_container_blockers(spec.mount) {
+        Ok(v) => v,
+        Err(e) => return fail(format!("{} holding {}. Nothing was changed.", e, spec.mount)),
+    };
+    let note = stopped_note(&dockers, &podmen);
+    let (procs, labels) = process_blockers(spec.mount);
+    if procs > 0 {
+        let mut shown = labels.join(", ");
+        if procs > labels.len() {
+            shown.push_str(&format!(" +{} more", procs - labels.len()));
+        }
+        return fail(format!(
+            "{} is still in use by {} process{} after stopping containers: {}. Close them and try again; {} is still mounted.{}",
+            spec.mount,
+            procs,
+            if procs == 1 { "" } else { "es" },
+            shown,
+            spec.mount,
+            note
+        ));
+    }
+    let mut res = unmount_volume(id);
     if res.ok && !note.is_empty() {
         res.message = format!("{}{}", note.trim(), format!(" {}", res.message));
     }

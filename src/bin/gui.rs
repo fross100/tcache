@@ -913,6 +913,13 @@ fn page_from_key(key: &str) -> Page {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum StopAction {
+    Activate,
+    Deactivate,
+    Unmount,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum SetupStep {
     Welcome,
     CacheDisk,
@@ -975,9 +982,10 @@ struct CacheApp {
     bench_history: Vec<Vec<BenchHistoryEntry>>,
     deactivate_confirm: Option<usize>,
     remove_confirm: Option<usize>,
-    stop_confirm: Option<(usize, bool)>,
+    stop_confirm: Option<(usize, StopAction)>,
     activate_hint: Vec<Option<String>>,
     deactivate_hint: Vec<Option<String>>,
+    unmount_hint: Option<String>,
     smart_seen: std::collections::HashMap<String, [u64; 4]>,
     capture_shortcut: Option<&'static str>,
     key_interceptor: Option<gpui::Subscription>,
@@ -987,6 +995,7 @@ struct CacheApp {
     disks_error: Option<String>,
     disks_loading: bool,
     disks_fetched: Option<std::time::Instant>,
+    mount_busy: Option<String>,
     check: Option<CheckReport>,
     check_error: Option<String>,
     check_loading: bool,
@@ -1055,6 +1064,7 @@ impl CacheApp {
             stop_confirm: None,
             activate_hint: (0..volume_count).map(|_| None).collect(),
             deactivate_hint: (0..volume_count).map(|_| None).collect(),
+            unmount_hint: None,
             smart_seen: std::collections::HashMap::new(),
             capture_shortcut: None,
             key_interceptor: None,
@@ -1064,6 +1074,7 @@ impl CacheApp {
             disks_error: None,
             disks_loading: false,
             disks_fetched: None,
+            mount_busy: None,
             check: None,
             check_error: None,
             check_loading: false,
@@ -1896,31 +1907,43 @@ impl CacheApp {
         (text, len)
     }
 
-    fn confirm_stop(&mut self, idx: usize, deactivate: bool, cx: &mut Context<Self>) {
+    fn confirm_stop(&mut self, idx: usize, action: StopAction, cx: &mut Context<Self>) {
         self.stop_confirm = None;
         let Some(vol) = self.status.as_ref().and_then(|s| s.volumes.get(idx)) else { return };
         let vol_id = vol.id.clone();
-        self.busy[idx] = Some(SharedString::from(if deactivate {
-            "Stopping containers & deactivating the cache\u{2026}"
-        } else {
-            "Stopping containers & activating the cache\u{2026}"
+        self.busy[idx] = Some(SharedString::from(match action {
+            StopAction::Activate => "Stopping containers & activating the cache\u{2026}",
+            StopAction::Deactivate => "Stopping containers & deactivating the cache\u{2026}",
+            StopAction::Unmount => "Stopping containers & unmounting the folder\u{2026}",
         }));
-        if deactivate {
-            self.deactivate_hint[idx] = None;
-        } else {
-            self.activate_hint[idx] = None;
+        match action {
+            StopAction::Activate => self.activate_hint[idx] = None,
+            StopAction::Deactivate => self.deactivate_hint[idx] = None,
+            StopAction::Unmount => {
+                self.unmount_hint = None;
+                self.mount_busy = Some(vol_id.clone());
+            }
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let action = if deactivate { "stop-blockers-deactivate" } else { "stop-blockers-activate" };
-            let res = cx.background_executor().spawn(async move { run_action(&[action, &vol_id]) }).await;
+            let helper_action = match action {
+                StopAction::Activate => "stop-blockers-activate",
+                StopAction::Deactivate => "stop-blockers-deactivate",
+                StopAction::Unmount => "stop-blockers-unmount",
+            };
+            let res = cx.background_executor().spawn(async move { run_action(&[helper_action, &vol_id]) }).await;
             let _ = this.update(cx, |app, cx| {
                 app.busy[idx] = None;
                 let hint = if res.ok { None } else { container_hint(&res.message) };
-                if deactivate {
-                    app.deactivate_hint[idx] = hint;
-                } else {
-                    app.activate_hint[idx] = hint;
+                match action {
+                    StopAction::Activate => app.activate_hint[idx] = hint,
+                    StopAction::Deactivate => app.deactivate_hint[idx] = hint,
+                    StopAction::Unmount => {
+                        app.mount_busy = None;
+                        if hint.is_some() {
+                            app.unmount_hint = app.status.as_ref().and_then(|s| s.volumes.get(idx)).map(|v| v.id.clone());
+                        }
+                    }
                 }
                 let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
                 app.show_toast(res.message, kind, cx);
@@ -2088,6 +2111,42 @@ impl CacheApp {
                 app.busy[idx] = None;
                 let hint = if res.ok { None } else { container_hint(&res.message) };
                 app.activate_hint[idx] = hint;
+                let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
+                app.show_toast(res.message, kind, cx);
+                app.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn request_mount_action(&mut self, vol_id: String, mount: bool, cx: &mut Context<Self>) {
+        if self.mount_busy.is_some() {
+            return;
+        }
+        self.mount_busy = Some(vol_id.clone());
+        if !mount {
+            self.unmount_hint = None;
+        }
+        self.toast = None;
+        cx.notify();
+        let vol_for_hint = vol_id.clone();
+        cx.spawn(async move |this, cx| {
+            let id = vol_id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let action = if mount { "mount-volume" } else { "unmount-volume" };
+                    run_action(&[action, &id])
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.mount_busy = None;
+                if res.ok {
+                    app.unmount_hint = None;
+                } else if !mount && container_hint(&res.message).is_some() {
+                    app.unmount_hint = Some(vol_for_hint);
+                }
                 let kind = if res.ok { ToastKind::Ok } else { ToastKind::Err };
                 app.show_toast(res.message, kind, cx);
                 app.refresh(cx);
@@ -2348,9 +2407,6 @@ impl CacheApp {
             .flex_none()
             .w(px(sidebar_width(compact)))
             .h_full()
-            .bg(rgb(pal().surface))
-            .border_r_1()
-            .border_color(rgb(pal().border_soft))
             .px(px(if compact { 10. } else { 12. }))
             .py(px(16.));
 
@@ -3016,7 +3072,7 @@ impl CacheApp {
                                 .text_color(rgb(pal().accent))
                                 .hover(|st| st.text_color(rgb(pal().accent_soft)))
                                 .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
-                                    this.stop_confirm = Some((idx, false));
+                                    this.stop_confirm = Some((idx, StopAction::Activate));
                                     cx.notify();
                                 }))
                                 .child("Stop containers & activate\u{2026}"), format!("stop-blockers-button-{idx}"), true),
@@ -3382,7 +3438,7 @@ impl CacheApp {
                                 .text_color(rgb(pal().accent))
                                 .hover(|st| st.text_color(rgb(pal().accent_soft)))
                                 .on_click(cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
-                                    this.stop_confirm = Some((idx, true));
+                                    this.stop_confirm = Some((idx, StopAction::Deactivate));
                                     cx.notify();
                                 }))
                                 .child("Stop containers & deactivate\u{2026}"), format!("stop-deact-button-{idx}"), true),
@@ -3908,7 +3964,7 @@ impl CacheApp {
             .into_any_element()
     }
 
-    fn render_disks_page(&self) -> gpui::AnyElement {
+    fn render_disks_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         if let Some(err) = &self.disks_error {
             if self.disks.is_none() {
                 return div()
@@ -3928,6 +3984,49 @@ impl CacheApp {
             return div().text_size(px(13.)).text_color(rgb(pal().text_3)).child("Reading disks\u{2026}").into_any_element();
         };
         let mut col = div().flex().flex_col().gap(px(12.)).w_full();
+        if let Some(hint_id) = self.unmount_hint.clone() {
+            let idx = self.status.as_ref().and_then(|s| s.volumes.iter().position(|v| v.id == hint_id));
+            if let Some(idx) = idx {
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(10.))
+                        .bg(rgb(pal().accent_tint))
+                        .border_1()
+                        .border_color(rgb(pal().accent_border))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .text_color(rgb(pal().accent_text))
+                                .child(format!("Containers are using the folder for {hint_id}; stop them to unmount it.")),
+                        )
+                        .child(quiet_button(
+                            "unmount-hint-stop",
+                            "Stop containers & unmount\u{2026}",
+                            self.mount_busy.is_none(),
+                            cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                                this.stop_confirm = Some((idx, StopAction::Unmount));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(quiet_button(
+                            "unmount-hint-dismiss",
+                            "Dismiss",
+                            true,
+                            cx.listener(|this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                                this.unmount_hint = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+            }
+        }
         col = col.child(
             div()
                 .flex()
@@ -3939,16 +4038,19 @@ impl CacheApp {
                     "{} disks \u{00b7} {} free on the cache drive for new cache slices{}",
                     report.disks.len(),
                     fmt_bytes(report.cache_free_bytes),
-                    if self.disks_loading { " \u{00b7} updating\u{2026}" } else { "" }
+                    if self.disks_loading || self.mount_busy.is_some() { " \u{00b7} updating\u{2026}" } else { "" }
                 )),
         );
+        let mut part_i = 0usize;
         for d in &report.disks {
             let (role_fg, role_bg, role_bd, icon_fg, icon_bg, role_label) = match d.role.as_str() {
                 "cache" => (pal().accent, pal().accent_tint, pal().accent_border, pal().accent, pal().accent_tint, "Cache drive"),
                 "system" => (pal().text_2, pal().surface_2, pal().border, pal().text_2, pal().surface_2, "System disk"),
                 _ => (pal().teal, pal().teal_tint, pal().teal_border, pal().teal, pal().teal_tint, "Data disk"),
             };
+            let smart_bad = d.reallocated_sectors + d.pending_sectors + d.uncorrectable_sectors + d.media_errors > 0;
             let health_color = match d.health.as_str() {
+                "passed" if smart_bad => pal().accent,
                 "passed" => pal().green,
                 "failed" => pal().red,
                 _ => pal().text_3,
@@ -4037,12 +4139,16 @@ impl CacheApp {
             } else {
                 let mut rows = div().flex().flex_col().gap(px(10.)).pt(px(2.));
                 for p in &d.partitions {
+                    let bind_i = part_i;
+                    part_i += 1;
                     let total = p.used_bytes + p.free_bytes;
                     let right_text = if total > 0 {
                         format!("{} free \u{00b7} {:.0}% used", fmt_bytes(p.free_bytes), util_pct(p.used_bytes, total))
                     } else {
                         fmt_bytes(p.size_bytes)
                     };
+                    let can_mount = p.role == "cached" && !p.volume.is_empty() && !p.fs.is_empty();
+                    let mounted = !p.mount.is_empty();
                     let bar_color = match p.role.as_str() {
                         "cached" | "data" => pal().teal,
                         "system" => pal().text_3,
@@ -4076,7 +4182,20 @@ impl CacheApp {
                                 })
                                 .when(!p.label.is_empty(), |r| r.child(div().flex_none().text_size(px(13.)).text_color(rgb(pal().text_2)).child(p.label.clone())))
                                 .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(rgb(pal().text_3)).text_ellipsis().whitespace_nowrap().child(p.detail.clone()))
-                                .child(div().flex_none().font_family(MONO).text_size(px(12.)).text_color(rgb(pal().text_2)).child(right_text)),
+                                .child(div().flex_none().font_family(MONO).text_size(px(12.)).text_color(rgb(pal().text_2)).child(right_text))
+                                .when(can_mount, |r| {
+                                    let vol_id = p.volume.clone();
+                                    let mount = !mounted;
+                                    r.child(secondary_button_small(
+                                        ("mount-action", bind_i),
+                                        if mounted { "Unmount" } else { "Mount" },
+                                        None,
+                                        self.mount_busy.is_none(),
+                                        cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
+                                            this.request_mount_action(vol_id.clone(), mount, cx);
+                                        }),
+                                    ))
+                                }),
                         );
                     if total > 0 {
                         row = row.child(usage_bar(p.used_bytes, total, bar_color));
@@ -4093,17 +4212,32 @@ impl CacheApp {
     }
 
     fn render_stop_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some((idx, deact)) = self.stop_confirm else {
+        let Some((idx, action)) = self.stop_confirm else {
             return div().into_any_element();
         };
         let Some(vol) = self.status.as_ref().and_then(|s| s.volumes.get(idx)) else {
             return div().into_any_element();
         };
         let busy = self.busy.get(idx).and_then(|b| b.as_ref()).is_some();
-        let (verb, doing) = if deact {
-            ("deactivate", "The cache is then deactivated: pending writes are flushed to the hard disk and the folder is mounted directly again.")
-        } else {
-            ("activate", "The cache is then switched back on and the folder is mounted through it again.")
+        let (doing, confirm_label, other_note, title) = match action {
+            StopAction::Deactivate => (
+                "The cache is then deactivated: pending writes are flushed to the hard disk and the folder is mounted directly again.",
+                "Stop & deactivate",
+                "Other programs using files in this folder are not stopped: if there are any, the deactivation stops and names them.",
+                format!("Stop containers and deactivate {}?", vol.id),
+            ),
+            StopAction::Activate => (
+                "The cache is then switched back on and the folder is mounted through it again.",
+                "Stop & activate",
+                "Other programs using files in this folder are not stopped: if there are any, the activation stops and names them.",
+                format!("Stop containers and activate {}?", vol.id),
+            ),
+            StopAction::Unmount => (
+                "The folder is then unmounted after pending writes are flushed to the hard disk. The cache stays active; Mount brings the folder back.",
+                "Stop & unmount",
+                "Other programs using files in this folder are not stopped: if there are any, the unmount stops and names them.",
+                format!("Stop containers and unmount {}?", vol.id),
+            ),
         };
         let bullet = |t: String| {
             div()
@@ -4159,7 +4293,7 @@ impl CacheApp {
                                             .text_size(px(18.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(pal().text))
-                                            .child(format!("Stop containers and {} {}?", verb, vol.id)),
+                                            .child(title.clone()),
                                     )
                                     .child(div().font_family(MONO).text_size(px(13.)).text_color(rgb(pal().text_3)).child(vol.mount.clone())),
                             ),
@@ -4188,7 +4322,7 @@ impl CacheApp {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(rgb(pal().accent_text))
-                    .child("Other programs using files in this folder are not stopped: if there are any, the activation stops and names them."),
+                    .child(other_note),
             )
             .child(
                 div()
@@ -4210,11 +4344,11 @@ impl CacheApp {
                     ))
                     .child(primary_button_enabled(
                         "stop-confirm",
-                        if deact { "Stop & deactivate" } else { "Stop & activate" },
+                        confirm_label,
                         None,
                         !busy,
                         cx.listener(move |this: &mut CacheApp, _: &ClickEvent, _: &mut Window, cx: &mut Context<CacheApp>| {
-                            this.confirm_stop(idx, deact, cx);
+                            this.confirm_stop(idx, action, cx);
                         }),
                     )),
             );
@@ -6243,7 +6377,7 @@ impl Render for CacheApp {
             || self.stop_confirm.is_some();
         FOCUS_ALLOWED.with(|c| c.set(!modal_open));
         let body: gpui::AnyElement = match self.page {
-            Page::Disks => self.render_disks_page(),
+            Page::Disks => self.render_disks_page(cx),
             Page::Activity => self.render_activity_page(),
             Page::Guide(_) => self.render_guide_page(),
             Page::Health => self.render_health_page(cx),
@@ -6308,18 +6442,33 @@ impl Render for CacheApp {
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(self.render_header(cx))
+                            .pr(px(10.))
+                            .pb(px(10.))
+                            .pt(px(10.))
                             .child(
                                 div()
-                                    .id("main-scroll")
+                                    .flex()
                                     .flex_1()
-                                    .min_h(px(0.))
-                                    .overflow_y_scroll()
-                                    .child(div().w_full().flex().flex_col().px(px(24.)).pt(px(16.)).pb(px(16.)).child(body)),
-                            )
-                            .child(self.render_footer()),
+                                    .min_w(px(0.))
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .overflow_hidden()
+                                    .rounded(px(14.))
+                                    .bg(rgb(pal().surface))
+                                    .border_1()
+                                    .border_color(rgb(pal().border_soft))
+                                    .child(self.render_header(cx))
+                                    .child(
+                                        div()
+                                            .id("main-scroll")
+                                            .flex_1()
+                                            .min_h(px(0.))
+                                            .overflow_y_scroll()
+                                            .child(div().w_full().flex().flex_col().px(px(24.)).pt(px(16.)).pb(px(16.)).child(body)),
+                                    )
+                                    .child(self.render_footer()),
+                            ),
                     ),
             )
             .child(self.render_toast(cx));
@@ -7002,6 +7151,11 @@ fn guide_control() -> gpui::AnyElement {
         ))
         .child(g_step(
             "4",
+            "Mount and unmount a folder",
+            "On the Disks page every cached disk has Mount and Unmount buttons. Unmount saves pending writes to the hard disk and closes the folder so the drive can be powered off safely; the cache stays active and Mount brings the folder back. Unmounting is temporary: after a restart the folder opens again as usual.".into(),
+        ))
+        .child(g_step(
+            "5",
             "Removing a disk from the cache",
             "A disk that is deactivated or not running shows a Remove from cache option on its card. Removing frees the SSD space reserved for that disk and turns it back into a normal hard disk; the files on it are never touched. You can add it again later with Add disk.".into(),
         ))
@@ -7214,12 +7368,14 @@ fn init_focus_map(cx: &mut Context<CacheApp>) {
         "remove-cancel", "remove-confirm", "remove-x", "settings", "settings-reset", "stop-cancel",
         "stop-confirm", "stop-x", "wiz-even", "wizard-back", "wizard-close", "wizard-primary",
         "wizard-rescan", "sidebar-toggle", "health-copy-0", "set-confirm-wb", "set-confirm-deact",
+        "unmount-hint-stop", "unmount-hint-dismiss",
     ];
     const TUPLE_BASES: &[&str] = &[
         "activate-button", "bench-button", "bench-dur", "deactivate-button", "flush-button",
         "health-copy", "mode-wb", "mode-wt", "set-bench", "set-poll", "set-theme", "smart-test",
         "set-accent", "shortcut-key", "stop-blockers-button", "remove-disk-button",
         "stop-deact-button", "confirm-wb", "cancel-wb", "disk-row", "wiz-cache", "wiz-target",
+        "mount-action",
     ];
     FOCUS_MAP.with(|m| {
         let mut m = m.borrow_mut();

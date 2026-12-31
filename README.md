@@ -7,34 +7,8 @@ manage disks, and keep an eye on drive health.
 
 Built with **Rust** and **GPUI 0.3** (GPU-rendered UI, Wayland backend).
 
-![dashboard](screenshots/dashboard.png)
-
-More screens: [compact sidebar](screenshots/sidebar_compact.png),
-[activity](screenshots/activity.png), [health checks](screenshots/health.png),
-[disks](screenshots/disks.png), [light theme](screenshots/theme_light.png),
-[dark theme, teal accent](screenshots/theme_dark_teal.png),
-[light settings](screenshots/settings_light.png),
-[container blocker](screenshots/activate_blocked.png),
-[stop confirmation](screenshots/stop_confirm.png),
-[SMART alert](screenshots/smart_alert.png),
-[remove confirmation](screenshots/remove_confirm.png),
-[write-through](screenshots/write-through.png),
-[pending writes](screenshots/write-back-dirty.png),
-[benchmark setup](screenshots/benchmark_setup.png),
-[benchmark running](screenshots/bench_running.png),
-[benchmark results](screenshots/bench_done.png),
-[cache deactivated](screenshots/deactivated.png),
-[deactivate confirmation](screenshots/deactivate_confirm.png),
-[add disk](screenshots/add_disk.png),
-[first setup: welcome](screenshots/wizard_welcome.png),
-[first setup: cache drive](screenshots/wizard_cache_disk.png),
-[first setup: disks](screenshots/wizard_targets.png),
-[first setup: split](screenshots/wizard_targets_split.png),
-[first setup: review](screenshots/wizard_review.png),
-[first setup: done](screenshots/wizard_done.png),
-[guide: first setup](screenshots/guide_setup.png),
-[guide: activate & deactivate](screenshots/guide_control.png),
-[guide: recovery & tips](screenshots/guide_recovery.png).
+Screenshots are not included in the repository because they show live drive models,
+serials and volume names.
 
 ## What it does
 
@@ -60,7 +34,9 @@ More screens: [compact sidebar](screenshots/sidebar_compact.png),
   stop the Docker/Podman containers (after confirmation) and retry; other programs
   are detected, named, and left alone.
 - **Disks page**: every physical drive and partition with role, filesystem free
-  space, usage bar and SMART health, plus how much cache space is still free.
+  space, usage bar and SMART health, plus how much cache space is still free. Cached
+  volumes have Mount and Unmount buttons; unmount flushes pending writes first and
+  leaves the cache ready for Mount.
 - **Health page**: a list of checks covering the helper, permissions, cache drive,
   SMART state, cache slices, boot units (including their device dependencies),
   fstab entries and mount state. Can start each ATA drive's own long self-test,
@@ -146,7 +122,9 @@ configuration as well.
 - Write-back mode keeps recent writes on the cache drive for a short time. If the
   cache drive fails before those writes reach the hard disk, that recent data can
   be lost. Write-through mode avoids this at the cost of slower writes.
-- Deactivating or flushing saves pending writes first.
+- Deactivating, flushing or unmounting a volume saves pending writes first.
+- Unmounting from the Disks page is temporary; the volume mounts again on the next
+  boot. Use Deactivate to switch it off permanently.
 - Removing a disk from the cache never erases data on that disk, only the cache
   space reserved for it.
 - Back up important data before changing storage configuration, and watch the
@@ -162,7 +140,7 @@ cargo test
 - `src/model.rs`: shared data structures exchanged between the GUI and the helper.
 - `src/bench.rs`: direct-I/O benchmark file helpers.
 - `src/bin/helper.rs`: root helper (status, disk listing, checks, setup, add/remove
-  disk, activate/deactivate, mode switching, SMART tests).
+  disk, activate/deactivate, mount/unmount, mode switching, SMART tests).
 - `src/bin/gui.rs`: GPUI desktop application.
 - `install.sh`, `packaging/`: installer, desktop entry and icon.
 
@@ -175,5 +153,5 @@ cargo test
 - `./vm-test.sh` boots a throwaway cloud VM with a spare virtual NVMe drive and a
   virtual hard disk and exercises the real helper end to end: first setup, write and
   read through the cache, deactivate, activate, reboot and automatic cache restore,
-  then remove-disk. Everything happens inside the VM; host disks and configuration
-  are never touched.
+  unmount and mount through the cache, then remove-disk. Everything happens inside
+  the VM; host disks and configuration are never touched.
